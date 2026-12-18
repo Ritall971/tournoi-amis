@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Tournoi entre amis</title>
+  <defs>
+    <radialGradient id="C0" cx=".3" cy=".15" r="1"><stop offset="0" stop-color="#3d4285"/><stop offset="1" stop-color="#10122c"/></radialGradient>
+    <linearGradient id="CG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe597"/><stop offset="1" stop-color="#e99a1d"/></linearGradient>
+    <linearGradient id="CS" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#a9b3cb"/></linearGradient>
+    <linearGradient id="CB" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffc293"/><stop offset="1" stop-color="#c0662e"/></linearGradient>
+    <filter id="Cs" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx="0" dy="0" stdDeviation="2.2" flood-color="#ffc83c" flood-opacity=".8"/></filter>
+  </defs>
+  <rect width="64" height="64" rx="18" fill="url(#C0)"/>
+  <rect x=".75" y=".75" width="62.5" height="62.5" rx="17.25" fill="none" stroke="#fff" stroke-opacity=".2" stroke-width="1.5"/>
+  <path d="M18 2h28a16 16 0 0 1 16 16v3C44 29 20 29 2 21v-3A16 16 0 0 1 18 2z" fill="#fff" opacity=".1"/>
+  <rect x="11.5" y="36" width="13.5" height="17" rx="3" fill="url(#CS)"/>
+  <rect x="25.25" y="28" width="13.5" height="25" rx="3" fill="url(#CG)"/>
+  <rect x="39" y="41" width="13.5" height="12" rx="3" fill="url(#CB)"/>
+  <path d="M32 9.5l2 4.6 5 .4-3.8 3.3 1.2 4.9L32 20l-4.4 2.7 1.2-4.9-3.8-3.3 5-.4z" fill="#ffd25a" filter="url(#Cs)"/>
+</svg>

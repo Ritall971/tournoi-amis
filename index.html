@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#06070f">
   <title>Tournoi entre amis</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏆</text></svg>">
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -23,14 +23,15 @@
 
   <header class="chrome">
     <a class="brand" href="#/classement">
-      <span class="brand-mark">🏆</span>
+      <img class="brand-mark" src="logo.svg" alt="" width="44" height="44">
       <h1 id="tournament-name">Tournoi</h1>
     </a>
     <nav class="tabs">
       <span class="tab-indicator" aria-hidden="true"></span>
       <button data-action="nav" data-view="general">Classement</button>
       <button data-action="nav" data-view="games">Jeux</button>
-      <button data-action="nav" data-view="me" data-auth>Mes scores</button>
+      <button data-action="nav" data-view="players">Joueurs</button>
+      <button data-action="nav" data-view="me" data-auth><span class="lbl-long">Mes scores</span><span class="lbl-short">Moi</span></button>
       <button data-action="nav" data-view="admin" data-admin>Admin</button>
     </nav>
     <div id="user-area"></div>
