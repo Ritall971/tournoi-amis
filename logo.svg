@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <title>Tournoi entre amis</title>
   <defs>
-    <radialGradient id="C0" cx=".3" cy=".15" r="1"><stop offset="0" stop-color="#3d4285"/><stop offset="1" stop-color="#10122c"/></radialGradient>
+    <radialGradient id="C0" cx=".3" cy=".15" r="1"><stop offset="0" stop-color="#4a4e55"/><stop offset="1" stop-color="#121315"/></radialGradient>
     <linearGradient id="CG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe597"/><stop offset="1" stop-color="#e99a1d"/></linearGradient>
     <linearGradient id="CS" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#a9b3cb"/></linearGradient>
     <linearGradient id="CB" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffc293"/><stop offset="1" stop-color="#c0662e"/></linearGradient>

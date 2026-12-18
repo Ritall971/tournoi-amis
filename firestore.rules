@@ -10,6 +10,11 @@ service cloud.firestore {
       return signedIn() && request.auth.token.email in ['kevinfava94.kf@gmail.com'];
     }
     function validName(n) { return n is string && n.size() > 0 && n.size() <= 30; }
+    // Photo de profil : petite image (data URL) de 200 000 caractères maximum, ou vide pour la retirer
+    function validPhoto(d) {
+      return !('photo' in d) || d.photo == '' || (d.photo is string && d.photo.size() < 200000
+        && d.photo.matches('^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$'));
+    }
 
     // Tout le monde peut consulter le tournoi (lecture publique)
     match /{document=**} {
@@ -26,12 +31,13 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Profils joueurs : chacun gère son nom, l'admin gère tout (dont les invités)
+    // Profils joueurs : chacun gère son nom et sa photo, l'admin gère tout (dont les invités)
     match /players/{uid} {
       allow create, update: if isAdmin() || (
         signedIn() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['name', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['name', 'createdAt', 'photo'])
         && validName(request.resource.data.name)
+        && validPhoto(request.resource.data)
       );
       allow delete: if isAdmin();
     }
