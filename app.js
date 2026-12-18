@@ -540,6 +540,7 @@ function render() {
     b.hidden = ('auth' in b.dataset && !state.user) || ('admin' in b.dataset && !isAdmin());
     b.classList.toggle('active', b.dataset.view === state.view);
   });
+  moveTabIndicator();
   if (!state.loaded) return;
 
   const view = $('#view');
@@ -560,6 +561,34 @@ function render() {
     if (el) { el.value = value; el.dataset.dirty = '1'; }
   }
   if (focusId) document.getElementById(focusId)?.focus();
+
+  // Animation d'entrée en cascade, seulement quand on change de page
+  // (pas à chaque mise à jour des scores en direct)
+  const key = `${state.view}|${state.gameId || ''}`;
+  if (key !== state.lastKey) {
+    state.lastKey = key;
+    view.querySelectorAll(':scope > *, .stats > *, .games-grid > *, .my-games > *')
+      .forEach((el, i) => el.style.setProperty('--i', Math.min(i, 14)));
+    view.classList.remove('enter');
+    void view.offsetWidth; // relance l'animation
+    view.classList.add('enter');
+    clearTimeout(state.enterTimer);
+    state.enterTimer = setTimeout(() => view.classList.remove('enter'), 2200);
+  }
+}
+
+// Pastille de verre qui glisse sous l'onglet actif
+function moveTabIndicator(instant = false) {
+  const ind = $('.tab-indicator');
+  const active = $('.tabs button.active:not([hidden])');
+  if (!ind) return;
+  if (!active) { ind.style.opacity = '0'; return; }
+  const first = ind.style.opacity !== '1';
+  ind.classList.toggle('no-anim', instant || first);
+  ind.style.width = `${active.offsetWidth}px`;
+  ind.style.transform = `translateX(${active.offsetLeft}px)`;
+  ind.style.opacity = '1';
+  if (instant || first) requestAnimationFrame(() => ind.classList.remove('no-anim'));
 }
 
 /* ───────────────────────── Navigation ───────────────────────── */
@@ -584,13 +613,21 @@ function toast(msg, type = 'ok') {
   toastTimer = setTimeout(() => { t.className = ''; }, 2800);
 }
 
+let modalTimer;
 function openModal(html) {
   const d = $('#modal');
+  clearTimeout(modalTimer);
+  d.classList.remove('closing');
   d.innerHTML = `<div class="modal-body"><button class="modal-close" data-action="close-modal" aria-label="Fermer">×</button>${html}</div>`;
   if (!d.open) d.showModal();
   d.querySelector('input:not([type=hidden]), textarea')?.focus();
 }
-const closeModal = () => $('#modal').close();
+function closeModal() {
+  const d = $('#modal');
+  if (!d.open || d.classList.contains('closing')) return;
+  d.classList.add('closing');
+  modalTimer = setTimeout(() => { d.classList.remove('closing'); d.close(); }, 220);
+}
 
 function authModal(mode = 'login') {
   const demo = state.backend.mode === 'demo';
@@ -811,7 +848,25 @@ function wireEvents() {
   const modal = $('#modal');
   modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
 
-  window.addEventListener('hashchange', () => { parseHash(); render(); window.scrollTo({ top: 0 }); });
+  window.addEventListener('hashchange', () => { parseHash(); render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+
+  // Reflet lumineux qui suit la souris sur les surfaces en verre
+  document.addEventListener('pointermove', e => {
+    const el = e.target.closest?.('.card, .stat, .btn');
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    el.style.setProperty('--mx', `${e.clientX - r.left}px`);
+    el.style.setProperty('--my', `${e.clientY - r.top}px`);
+  }, { passive: true });
+
+  // En-tête plus opaque quand on fait défiler
+  const chrome = $('.chrome');
+  const onScroll = () => chrome.classList.toggle('scrolled', window.scrollY > 10);
+  window.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+
+  window.addEventListener('resize', () => moveTabIndicator(true));
+  document.fonts?.ready.then(() => moveTabIndicator(true));
 }
 
 /* ───────────────────────── Démarrage ───────────────────────── */
