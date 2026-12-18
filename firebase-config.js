@@ -19,5 +19,5 @@ export const FIREBASE_CONFIG = {
 //    Mets les MÊMES emails dans firestore.rules.
 // ─────────────────────────────────────────────────────────────
 export const ADMIN_EMAILS = [
-  "ton.email@exemple.com"
+  "kevinfava94.kf@gmail.com"
 ];
