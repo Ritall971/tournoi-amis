@@ -1,0 +1,23 @@
+// ─────────────────────────────────────────────────────────────
+// 1) Colle ici la configuration "Web app" de ton projet Firebase
+//    (Console Firebase > Paramètres du projet > Vos applications).
+//    Tant que apiKey vaut "REMPLACE_MOI", le site tourne en MODE DÉMO.
+//    Ces clés ne sont pas secrètes : la sécurité vient de firestore.rules.
+// ─────────────────────────────────────────────────────────────
+export const FIREBASE_CONFIG = {
+  apiKey: "REMPLACE_MOI",
+  authDomain: "",
+  projectId: "",
+  storageBucket: "",
+  messagingSenderId: "",
+  appId: ""
+};
+
+// ─────────────────────────────────────────────────────────────
+// 2) Email(s) des organisateurs : ils voient l'onglet Admin
+//    (créer les jeux, écrire les règles, corriger n'importe quel score).
+//    Mets les MÊMES emails dans firestore.rules.
+// ─────────────────────────────────────────────────────────────
+export const ADMIN_EMAILS = [
+  "ton.email@exemple.com"
+];

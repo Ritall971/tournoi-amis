@@ -1,0 +1,49 @@
+rules_version = '2';
+
+// À coller dans : Console Firebase > Firestore Database > Règles
+// Remplace l'email ci-dessous par le(s) même(s) que dans firebase-config.js
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() && request.auth.token.email in ['ton.email@exemple.com'];
+    }
+    function validName(n) { return n is string && n.size() > 0 && n.size() <= 30; }
+
+    // Tout le monde peut consulter le tournoi (lecture publique)
+    match /{document=**} {
+      allow read: if true;
+    }
+
+    // Nom du tournoi, barème des points : admin uniquement
+    match /config/{id} {
+      allow write: if isAdmin();
+    }
+
+    // Jeux et règles : admin uniquement
+    match /games/{gameId} {
+      allow write: if isAdmin();
+    }
+
+    // Profils joueurs : chacun gère son nom, l'admin gère tout (dont les invités)
+    match /players/{uid} {
+      allow create, update: if isAdmin() || (
+        signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'createdAt'])
+        && validName(request.resource.data.name)
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Scores : id = <gameId>_<uid>. Chacun écrit le sien, l'admin écrit tout.
+    match /scores/{scoreId} {
+      allow create, update: if
+        request.resource.data.score is number
+        && exists(/databases/$(db)/documents/games/$(request.resource.data.gameId))
+        && scoreId == request.resource.data.gameId + '_' + request.resource.data.uid
+        && (isAdmin() || (signedIn() && request.resource.data.uid == request.auth.uid));
+      allow delete: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+    }
+  }
+}
