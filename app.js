@@ -1350,7 +1350,63 @@ const clickHandlers = {
   },
 };
 
+/* Défilement fluide : la molette glisse avec une inertie douce au lieu de sauter par crans.
+   Désactivé sur écran tactile (déjà fluide) et si l'utilisateur préfère réduire les animations. */
+const smooth = { target: 0, current: 0, raf: 0, enabled: false };
+
+function smoothStep() {
+  smooth.current += (smooth.target - smooth.current) * 0.11;
+  if (Math.abs(smooth.target - smooth.current) < 0.5) smooth.current = smooth.target;
+  window.scrollTo({ top: smooth.current, behavior: 'instant' });
+  smooth.raf = smooth.current === smooth.target ? 0 : requestAnimationFrame(smoothStep);
+}
+
+// Défile vers une position (fluide si possible)
+function scrollToY(y) {
+  const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  const top = Math.max(0, Math.min(max, y));
+  if (!smooth.enabled) { window.scrollTo({ top, behavior: 'smooth' }); return; }
+  if (!smooth.raf) smooth.current = window.scrollY;
+  smooth.target = top;
+  if (!smooth.raf) smooth.raf = requestAnimationFrame(smoothStep);
+}
+
+function setupSmoothScroll() {
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  const coarse = matchMedia('(pointer: coarse)');
+  smooth.enabled = !reduce.matches && !coarse.matches;
+  if (!smooth.enabled) return;
+
+  // Une zone qui défile elle-même (fenêtre, liste, zone de texte) garde son défilement normal
+  const innerScroller = (el, dy) => {
+    for (; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      const oy = getComputedStyle(el).overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) {
+        const canMove = dy < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+        if (canMove) return el;
+      }
+    }
+    return null;
+  };
+
+  window.addEventListener('wheel', e => {
+    if (e.ctrlKey || e.defaultPrevented || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    if ($('#modal')?.open || innerScroller(e.target, e.deltaY)) return;
+    e.preventDefault();
+    const dy = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * window.innerHeight : e.deltaY;
+    scrollToY((smooth.raf ? smooth.target : window.scrollY) + dy);
+  }, { passive: false });
+
+  // Barre de défilement, clavier, ancre : on se recale sur la position réelle
+  window.addEventListener('scroll', () => { if (!smooth.raf) smooth.target = smooth.current = window.scrollY; }, { passive: true });
+  ['keydown', 'pointerdown'].forEach(t => window.addEventListener(t, () => {
+    if (smooth.raf) { cancelAnimationFrame(smooth.raf); smooth.raf = 0; }
+  }, { passive: true }));
+}
+
 function wireEvents() {
+  setupSmoothScroll();
+
   document.addEventListener('click', async e => {
     const el = e.target.closest('[data-action]');
     if (!el) return;
@@ -1388,7 +1444,7 @@ function wireEvents() {
   const modal = $('#modal');
   modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
 
-  window.addEventListener('hashchange', () => { parseHash(); render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+  window.addEventListener('hashchange', () => { parseHash(); render(); scrollToY(0); });
 
   // Reflet lumineux qui suit la souris sur les surfaces en verre
   document.addEventListener('pointermove', e => {
