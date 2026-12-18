@@ -32,6 +32,66 @@ const playerList = () => Object.values(state.data.players).sort((a, b) => a.name
 const me = () => (state.user ? state.data.players[state.user.uid] : null);
 const isAdmin = () => !!state.user?.isAdmin;
 const scoringLabel = g => (g.scoring === 'low' ? 'Le plus petit score gagne' : 'Le plus grand score gagne');
+const gameMeta = g => [g.platform && `🎮 ${esc(g.platform)}`, g.format && `🕹️ ${esc(g.format)}`].filter(Boolean);
+
+/* Règles : mise en forme légère pour les jeux vidéo.
+   "## Titre" → section avec icône, "- élément" → liste, "Clé : valeur" en liste → clé en gras,
+   "**texte**" → gras, "Score à entrer : …" → encadré. */
+const RULE_ICONS = [
+  [/format|mode|type/i, '🕹️'], [/param|réglage|config|option/i, '⚙️'], [/perso|véhicule|arme|deck|équipe/i, '🧑‍🚀'],
+  [/déroul|partie|match|manche|round|course/i, '▶️'], [/interdit|triche|glitch|pénal|sanction/i, '🚫'],
+  [/égalit|départag|tie/i, '⚖️'], [/score|résultat|preuve|capture/i, '🏁'], [/matériel|manette|plateforme|console|setup/i, '🎮'],
+  [/astuce|conseil|info/i, '💡'],
+];
+const RULES_TEMPLATE = `## Format
+- Mode : chacun pour soi
+- Manches : 3 courses, on garde le meilleur résultat
+
+## Paramètres de la partie
+- Difficulté : normale
+- Objets / bonus : activés
+- Personnage : libre
+
+## Déroulement
+- Chacun joue sa manche, les autres regardent
+- En cas de bug ou de déconnexion, la manche est rejouée
+
+## Interdits
+- Pas de pause pendant une manche
+- Pas de glitch ni de raccourci hors-piste
+
+## Égalité
+- Manche décisive entre les ex aequo
+
+Score à entrer : ton meilleur résultat (prends une capture d'écran comme preuve).`;
+
+function renderRules(text) {
+  const inline = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  const out = [];
+  let list = null;
+  const closeList = () => { if (list) { out.push(`<ul>${list.join('')}</ul>`); list = null; } };
+  for (const raw of String(text || '').split('\n')) {
+    const line = raw.trim();
+    let m;
+    if (!line) { closeList(); continue; }
+    if ((m = line.match(/^#{1,3}\s*(.+)$/))) {
+      closeList();
+      const icon = (RULE_ICONS.find(([re]) => re.test(m[1])) || [null, '◆'])[1];
+      out.push(`<h4><span class="ri">${icon}</span>${inline(m[1])}</h4>`);
+    } else if ((m = line.match(/^score à (?:entrer|saisir|rentrer)\s*:\s*(.*)$/i))) {
+      closeList();
+      out.push(`<div class="rules-score"><b>🏁 Score à entrer</b><span>${inline(m[1].charAt(0).toUpperCase() + m[1].slice(1))}</span></div>`);
+    } else if ((m = line.match(/^[-•*]\s+(.+)$/))) {
+      const kv = m[1].match(/^([^:]{1,32}?)\s*:\s+(.+)$/);
+      (list ||= []).push(`<li>${kv ? `<b>${inline(kv[1])} :</b> ${inline(kv[2])}` : inline(m[1])}</li>`);
+    } else {
+      closeList();
+      out.push(`<p>${inline(line)}</p>`);
+    }
+  }
+  closeList();
+  return out.join('');
+}
 const scoreOf = (gameId, uid) => state.data.scores.find(s => s.gameId === gameId && s.uid === uid);
 
 /* ───────────────────────── Classements ───────────────────────── */
@@ -235,19 +295,23 @@ function seedDemo() {
     accounts[id] = `${lc(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '')}@demo.fr`;
   });
   const games = [
-    { id: 'g1', order: 1, name: 'Pétanque', emoji: '🥎', scoring: 'high', unit: 'pts',
-      rules: "Parties en tête-à-tête de 13 points.\nChaque joueur affronte tous les autres une fois.\n\nScore à entrer : le total de points marqués sur toutes tes parties." },
-    { id: 'g2', order: 2, name: 'Fléchettes 301', emoji: '🎯', scoring: 'low', unit: 'volées',
-      rules: "Chacun part de 301 et doit finir pile à 0 avec un double.\nSi tu dépasses, la volée ne compte pas.\n\nScore à entrer : le nombre de volées (3 fléchettes) utilisées. Le moins gagne !" },
-    { id: 'g3', order: 3, name: 'Quiz musical', emoji: '🎵', scoring: 'high', unit: 'pts',
-      rules: "20 extraits de 10 secondes.\n1 point pour l'artiste, 1 point pour le titre.\n\nScore à entrer : ton total sur 40." },
-    { id: 'g4', order: 4, name: 'Course en sac', emoji: '🏃', scoring: 'low', unit: 's',
-      rules: "Aller-retour de 20 m dans un sac.\nTomber = repartir de l'endroit de la chute.\n\nScore à entrer : ton temps en secondes (ex. 18,4)." },
+    { id: 'g1', order: 1, name: 'Mario Kart 8 Deluxe', emoji: '🏎️', scoring: 'high', unit: 'pts',
+      platform: 'Switch', format: 'Chacun pour soi',
+      rules: "## Format\n- Mode : Grand Prix 150cc, 4 courses\n- Tout le monde court en même temps\n\n## Paramètres de la partie\n- Objets : normaux\n- CPU : aucun\n- Pilote et kart : libres\n\n## Interdits\n- Pas de pause pendant une course\n\nScore à entrer : ton total de points à la fin du Grand Prix." },
+    { id: 'g2', order: 2, name: 'Tetris 99', emoji: '🧱', scoring: 'low', unit: 'place',
+      platform: 'Switch', format: 'Battle royale',
+      rules: "## Format\n- 3 parties en ligne, on garde la **meilleure** place\n\n## Déroulement\n- Chacun lance sa partie au même moment\n- Capture d'écran obligatoire à la fin\n\n## Égalité\n- Le meilleur nombre de K.O. départage\n\nScore à entrer : ta meilleure place (1 = gagné). Le plus petit gagne !" },
+    { id: 'g3', order: 3, name: 'Rocket League', emoji: '⚽', scoring: 'high', unit: 'buts',
+      platform: 'PC / PS5', format: '1 contre 1',
+      rules: "## Format\n- Matchs de 5 minutes, chacun affronte tous les autres\n\n## Paramètres de la partie\n- Terrain : DFH Stadium\n- Mutateurs : aucun\n\n## Égalité\n- But en or en prolongation\n\nScore à entrer : le total de buts marqués sur tous tes matchs." },
+    { id: 'g4', order: 4, name: 'Trackmania', emoji: '⏱️', scoring: 'low', unit: 's',
+      platform: 'PC', format: 'Contre-la-montre',
+      rules: "## Format\n- 10 minutes d'essais libres sur la piste du jour\n\n## Interdits\n- Pas de coupe de circuit\n\nScore à entrer : ton meilleur temps en secondes (ex. 48,215)." },
   ];
   const raw = {
-    g1: { p0: 52, p1: 39, p2: 61, p3: 39, p4: 27 },
-    g2: { p0: 14, p1: 11, p2: 17, p4: 9 },
-    g3: { p1: 31, p3: 24 },
+    g1: { p0: 52, p1: 39, p2: 58, p3: 39, p4: 27 },
+    g2: { p0: 3, p1: 1, p2: 7, p4: 12 },
+    g3: { p1: 9, p3: 6 },
   };
   const scores = [];
   for (const [gameId, byPlayer] of Object.entries(raw)) {
@@ -391,6 +455,7 @@ function viewGames() {
     return `<a class="card game-card" href="#/jeux/${encodeURIComponent(g.id)}">
       <div class="game-card-top"><span class="emoji">${esc(g.emoji || '🎮')}</span><span class="chip ${st.cls}">${st.label}</span></div>
       <h3>${esc(g.name)}</h3>
+      ${gameMeta(g).length ? `<p class="game-meta">${gameMeta(g).map(t => `<span>${t}</span>`).join('')}</p>` : ''}
       <p class="muted small">${scoringLabel(g)}</p>
       <div class="game-card-foot">
         <span>${leader ? `🥇 <b>${esc(leader.name)}</b> · ${fmt(leader.score)} ${esc(g.unit || '')}` : '<span class="muted">Pas encore de score</span>'}</span>
@@ -484,7 +549,16 @@ function viewGame(id) {
     </div>
     <div class="stack">
       <section class="card highlight"><h3>Mon score</h3>${scoreCard}</section>
-      <section class="card"><h3>📜 Règles</h3><div class="rules">${g.rules ? esc(g.rules) : '<span class="muted">Les règles n’ont pas encore été écrites.</span>'}</div></section>
+      <section class="card rules-card">
+        <h3>🎮 Règles du jeu</h3>
+        <div class="rules-facts">
+          ${g.platform ? `<div><small>Plateforme</small><b>${esc(g.platform)}</b></div>` : ''}
+          ${g.format ? `<div><small>Format</small><b>${esc(g.format)}</b></div>` : ''}
+          <div><small>Victoire</small><b>${g.scoring === 'low' ? 'Plus petit score' : 'Plus grand score'}</b></div>
+          ${g.unit ? `<div><small>Unité</small><b>${esc(g.unit)}</b></div>` : ''}
+        </div>
+        <div class="rules">${g.rules ? renderRules(g.rules) : '<p class="muted">Les règles n’ont pas encore été écrites.</p>'}</div>
+      </section>
       ${adminCard}
     </div>
   </div>`;
@@ -724,10 +798,20 @@ function gameModal(g = {}) {
             <option value="high" ${g.scoring !== 'low' ? 'selected' : ''}>Plus grand score</option>
             <option value="low" ${g.scoring === 'low' ? 'selected' : ''}>Plus petit score</option>
           </select></label>
-        <label class="field"><span>Unité</span><input name="unit" maxlength="12" placeholder="pts, s, tours…" value="${esc(g.unit || '')}"></label>
+        <label class="field"><span>Unité</span><input name="unit" maxlength="12" placeholder="pts, s, place, buts…" value="${esc(g.unit || '')}"></label>
         <label class="field"><span>Ordre</span><input name="order" type="number" value="${esc(g.order ?? state.data.games.length + 1)}"></label>
       </div>
-      <label class="field"><span>Règles du jeu</span><textarea name="rules" rows="9" placeholder="Explique le déroulement et ce qu'il faut entrer comme score…">${esc(g.rules || '')}</textarea></label>
+      <div class="grid-2">
+        <label class="field"><span>Plateforme</span><input name="platform" maxlength="30" list="dl-platforms" placeholder="Switch, PS5, PC…" value="${esc(g.platform || '')}"></label>
+        <label class="field"><span>Format</span><input name="format" maxlength="30" list="dl-formats" placeholder="1 contre 1, chacun pour soi…" value="${esc(g.format || '')}"></label>
+      </div>
+      <datalist id="dl-platforms">${['Switch', 'PS5', 'Xbox Series', 'PC', 'Mobile', 'Rétro'].map(v => `<option value="${v}">`).join('')}</datalist>
+      <datalist id="dl-formats">${['1 contre 1', 'Chacun pour soi', 'En équipes', 'Contre-la-montre', 'Score attack', 'Battle royale', 'Coopération'].map(v => `<option value="${v}">`).join('')}</datalist>
+      <div class="field">
+        <div class="field-head"><span>Règles du jeu</span><button type="button" class="btn btn-ghost btn-sm" data-action="rules-template">✨ Modèle jeu vidéo</button></div>
+        <textarea name="rules" rows="11" placeholder="## Format&#10;- Mode : chacun pour soi&#10;&#10;## Paramètres de la partie&#10;- Objets : activés&#10;&#10;Score à entrer : …">${esc(g.rules || '')}</textarea>
+        <small class="muted">Astuce : « ## Titre » crée une section, « - » une liste, « Score à entrer : … » un encadré.</small>
+      </div>
       <button class="btn btn-primary btn-block" type="submit">Enregistrer</button>
     </form>`);
 }
@@ -824,6 +908,8 @@ const formHandlers = {
       scoring: fd.scoring === 'low' ? 'low' : 'high',
       unit: fd.unit.trim(),
       order: Number(fd.order) || 0,
+      platform: (fd.platform || '').trim(),
+      format: (fd.format || '').trim(),
       rules: fd.rules.trim(),
     });
     closeModal();
@@ -843,6 +929,13 @@ const clickHandlers = {
   login: el => authModal(el.dataset.mode || 'login'),
   'close-modal': closeModal,
   async logout() { await state.backend.signOut(); location.hash = '#/classement'; toast('Déconnecté'); },
+  'rules-template': el => {
+    const ta = el.closest('form')?.querySelector('textarea[name=rules]');
+    if (!ta) return;
+    if (ta.value.trim() && !confirm('Remplacer les règles actuelles par le modèle ?')) return;
+    ta.value = RULES_TEMPLATE;
+    ta.focus();
+  },
   'edit-game': el => gameModal(state.data.games.find(g => g.id === el.dataset.id)),
   async 'delete-game'(el) {
     const g = state.data.games.find(x => x.id === el.dataset.id);
