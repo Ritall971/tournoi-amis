@@ -928,7 +928,11 @@ function renderUser() {
 
 // Conserve ce que l'utilisateur est en train de taper quand les données changent en direct
 function render() {
-  if (state.authKnown && ((state.view === 'me' && !state.user) || (state.view === 'admin' && !isAdmin()))) state.view = 'general';
+  if (state.authKnown && ((state.view === 'me' && !state.user) || (state.view === 'admin' && !isAdmin()))) {
+    state.view = 'general';
+    // L'adresse suit la page réellement affichée (sans ajouter d'entrée dans l'historique)
+    history.replaceState(null, '', `${location.pathname}${location.search}#/classement`);
+  }
 
   const cfg = config();
   document.title = cfg.name;
