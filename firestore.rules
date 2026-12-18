@@ -7,7 +7,7 @@ service cloud.firestore {
 
     function signedIn() { return request.auth != null; }
     function isAdmin() {
-      return signedIn() && request.auth.token.email in ['ton.email@exemple.com'];
+      return signedIn() && request.auth.token.email in ['kevinfava94.kf@gmail.com'];
     }
     function validName(n) { return n is string && n.size() > 0 && n.size() <= 30; }
 
