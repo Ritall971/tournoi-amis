@@ -31,10 +31,90 @@ const sortedGames = () => [...state.data.games].sort((a, b) => (a.order ?? 0) - 
 const playerList = () => Object.values(state.data.players).sort((a, b) => a.name.localeCompare(b.name));
 const me = () => (state.user ? state.data.players[state.user.uid] : null);
 const isAdmin = () => !!state.user?.isAdmin;
-const scoringLabel = g => (g.scoring === 'low' ? 'Le plus petit score gagne' : 'Le plus grand score gagne');
-const gameMeta = g => [g.platform && `🎮 ${esc(g.platform)}`, g.format && `🕹️ ${esc(g.format)}`].filter(Boolean);
+/* ───────────────────────── Formats de jeu ─────────────────────────
+   Le format décide de ce que chacun saisit, du calcul du score et des règles affichées. */
+const FORMATS = {
+  solo: { label: 'Chacun pour soi', icon: '🎯', hint: 'Chacun entre son score (points, kills, niveau…).' },
+  chrono: { label: 'Contre-la-montre', icon: '⏱️', hint: 'Chacun entre son meilleur temps, le plus rapide gagne.' },
+  br: { label: 'Battle royale', icon: '🪂', hint: 'Points de placement + points par élimination, sur une ou plusieurs parties.' },
+  duel: { label: '1 contre 1', icon: '⚔️', hint: 'Chacun entre son bilan : victoires, nuls, défaites.' },
+  team: { label: 'En équipes', icon: '👥', hint: 'Les équipes s’affrontent, tous les membres partagent le résultat.' },
+};
+const DEFAULT_BR_POINTS = [12, 9, 7, 5, 4, 3, 2, 1];
+const MAX_TEAMS = 8;
+const num = (v, d) => (v !== '' && v != null && Number.isFinite(Number(v)) ? Number(v) : d);
 
-/* Règles : mise en forme légère pour les jeux vidéo.
+function gameMode(g) {
+  if (FORMATS[g?.mode]) return g.mode;
+  const f = lc(g?.format);
+  if (/montre|chrono|temps/.test(f)) return 'chrono';
+  if (/battle/.test(f)) return 'br';
+  if (/\b1 ?(contre|v|vs) ?1\b|duel/.test(f)) return 'duel';
+  if (/équipe|equipe|team|\d ?(v|vs|contre) ?\d/.test(f)) return 'team';
+  return 'solo';
+}
+const isLow = g => { const m = gameMode(g); return m === 'chrono' || (m === 'solo' && g.scoring === 'low'); };
+const unitOf = g => ({ chrono: 's', br: 'pts', duel: 'pts', team: 'pts' }[gameMode(g)] ?? (g.unit || ''));
+const formatLabel = g => (gameMode(g) === 'team' && g.teamSize ? `${FORMATS.team.label} · ${g.teamSize}v${g.teamSize}` : FORMATS[gameMode(g)].label);
+const brPoints = g => (Array.isArray(g.placePts) && g.placePts.length ? g.placePts.map(Number) : DEFAULT_BR_POINTS);
+const brRounds = g => Math.min(6, Math.max(1, Math.round(num(g.rounds, 1))));
+const wdlPts = g => ({ w: num(g.winPts, 3), d: num(g.drawPts, 1), l: num(g.lossPts, 0) });
+const teamsOf = g => Object.entries(g.teams || {})
+  .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+  .map(([id, t]) => ({ id, key: `team-${id}`, name: t.name || 'Équipe', members: (t.members || []).filter(u => state.data.players[u]) }));
+const teamOfPlayer = (g, uid) => teamsOf(g).find(t => t.members.includes(uid));
+const scoringLabel = g => ({
+  chrono: 'Le meilleur temps gagne', br: 'Le plus de points gagne', duel: 'Le plus de points gagne', team: 'L’équipe avec le plus de points gagne',
+}[gameMode(g)] || (g.scoring === 'low' ? 'Le plus petit score gagne' : 'Le plus grand score gagne'));
+const gameMeta = g => [g.platform && `🎮 ${esc(g.platform)}`, `${FORMATS[gameMode(g)].icon} ${esc(formatLabel(g))}`].filter(Boolean);
+
+// Temps : 83.456 → « 1:23,456 » ; 48.2 → « 48,2 s »
+function fmtTime(sec, withUnit = true) {
+  const n = Number(sec);
+  if (!Number.isFinite(n)) return '–';
+  const s2 = v => v.toLocaleString('fr-FR', { minimumIntegerDigits: 2, maximumFractionDigits: 3 });
+  if (n >= 3600) return `${Math.floor(n / 3600)}:${s2(Math.floor((n % 3600) / 60))}:${s2(n % 60)}`;
+  if (n >= 60) return `${Math.floor(n / 60)}:${s2(n % 60)}`;
+  return `${fmt(n)}${withUnit ? ' s' : ''}`;
+}
+function parseTime(raw) {
+  const txt = String(raw ?? '').replace(/\s/g, '').replace(/,/g, '.');
+  const parts = txt.split(':');
+  if (!txt || parts.length > 3 || parts.some(x => x === '' || !Number.isFinite(Number(x)) || Number(x) < 0)) {
+    throw new Error('Entre un temps valide, ex. 1:23,456 ou 48,2');
+  }
+  return parts.reduce((acc, x) => acc * 60 + Number(x), 0);
+}
+
+// Score (en texte) et détail d'un résultat, selon le format
+function scoreText(g, s) {
+  const m = gameMode(g);
+  if (m === 'chrono') return fmtTime(s.score);
+  if (m === 'solo') return `${fmt(s.score)}${g.unit ? ` ${g.unit}` : ''}`;
+  return `${fmt(s.score)} pts`;
+}
+function scoreDetail(g, s) {
+  const d = s.detail || {};
+  const m = gameMode(g);
+  if (m === 'br' && Array.isArray(d.games)) {
+    const kills = d.games.reduce((a, x) => a + (Number(x.kills) || 0), 0);
+    return `${d.games.map(x => ordinal(x.place)).join(' · ')} · ${kills} élim.`;
+  }
+  if ((m === 'duel' || m === 'team') && ('w' in d || 'd' in d || 'l' in d)) return `${d.w || 0} V · ${d.d || 0} N · ${d.l || 0} D`;
+  return '';
+}
+function scoreFromDetail(g, d) {
+  const m = gameMode(g);
+  if (m === 'br') {
+    const pts = brPoints(g);
+    const kp = num(g.killPts, 1);
+    return d.games.reduce((a, x) => a + (pts[x.place - 1] || 0) + x.kills * kp, 0);
+  }
+  const p = wdlPts(g);
+  return d.w * p.w + d.d * p.d + d.l * p.l;
+}
+
+/* Règles : mise en forme/* Règles : mise en forme légère pour les jeux vidéo.
    "## Titre" → section avec icône, "- élément" → liste, "Clé : valeur" en liste → clé en gras,
    "**texte**" → gras, "Score à entrer : …" → encadré. */
 const RULE_ICONS = [
@@ -43,27 +123,95 @@ const RULE_ICONS = [
   [/égalit|départag|tie/i, '⚖️'], [/score|résultat|preuve|capture/i, '🏁'], [/matériel|manette|plateforme|console|setup/i, '🎮'],
   [/astuce|conseil|info/i, '💡'],
 ];
-const RULES_TEMPLATE = `## Format
-- Mode : chacun pour soi
-- Manches : 3 courses, on garde le meilleur résultat
+const RULES_TEMPLATES = {
+  solo: `## Format
+- Mode : chacun pour soi, tout le monde joue la même épreuve
+- Essais : 2, on garde le meilleur
 
 ## Paramètres de la partie
 - Difficulté : normale
-- Objets / bonus : activés
 - Personnage : libre
 
+## Interdits
+- Pas de pause pendant une partie
+- Pas de glitch ni de triche
+
+## Égalité
+- Un essai supplémentaire entre les ex aequo
+
+Score à entrer : ton meilleur score (capture d'écran conseillée).`,
+  chrono: `## Format
+- Contre-la-montre sur la piste / le niveau du jour
+- 10 minutes d'essais libres, seul le meilleur temps compte
+
+## Paramètres de la partie
+- Fantômes : activés
+- Véhicule / personnage : libre
+
+## Interdits
+- Pas de raccourci hors-piste ni de glitch
+
+## Égalité
+- Un tour supplémentaire entre les ex aequo
+
+Score à entrer : ton meilleur temps (ex. 1:23,456).`,
+  br: `## Format
+- Battle royale, tout le monde dans le même lobby
+- Plusieurs parties, les points s'additionnent
+
+## Paramètres de la partie
+- Mode : solo
+- Carte : au choix de l'organisateur
+
 ## Déroulement
-- Chacun joue sa manche, les autres regardent
-- En cas de bug ou de déconnexion, la manche est rejouée
+- Chacun note sa place et ses éliminations à la fin de chaque partie
+- Capture d'écran de fin de partie obligatoire
+
+## Interdits
+- Pas d'alliance entre joueurs (teaming)
+- Pas de déconnexion volontaire
+
+## Égalité
+- Le plus d'éliminations départage, puis la meilleure place
+
+Score à entrer : ta place et tes éliminations pour chaque partie.`,
+  duel: `## Format
+- 1 contre 1, chacun affronte tous les autres une fois
+- Match en 2 manches gagnantes
+
+## Paramètres de la partie
+- Temps : 99 secondes
+- Personnage : libre, changement autorisé entre les manches
+- Stage : au choix du perdant
 
 ## Interdits
 - Pas de pause pendant une manche
-- Pas de glitch ni de raccourci hors-piste
+- Pas de manette « turbo »
 
 ## Égalité
-- Manche décisive entre les ex aequo
+- Le vainqueur du match entre les ex aequo l'emporte
 
-Score à entrer : ton meilleur résultat (prends une capture d'écran comme preuve).`;
+Score à entrer : ton bilan (victoires, nuls, défaites).`,
+  team: `## Format
+- Matchs en équipes, chaque équipe affronte toutes les autres
+- Les équipes sont fixées par l'organisateur
+
+## Paramètres de la partie
+- Durée : 5 minutes par match
+- Mutateurs : aucun
+
+## Déroulement
+- Un seul membre de l'équipe entre le bilan, pour toute l'équipe
+- En cas de déconnexion, le match est rejoué
+
+## Interdits
+- Pas de changement de joueur en cours de match
+
+## Égalité
+- But en or / manche décisive
+
+Score à entrer : le bilan de ton équipe (victoires, nuls, défaites).`,
+};
 
 function renderRules(text) {
   const inline = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
@@ -101,13 +249,21 @@ function pointsFor(rank) {
   return rank >= 1 && rank <= table.length ? Number(table[rank - 1]) || 0 : 0;
 }
 
-// Classement d'un jeu : tri selon le sens du score, ex æquo = même place
+// Classement d'un jeu : tri selon le sens du score, ex æquo = même place.
+// En équipes, une ligne par équipe (uid = « team-<id> »).
 function rankGame(game) {
   const players = state.data.players;
-  const entries = state.data.scores
-    .filter(s => s.gameId === game.id && players[s.uid] && Number.isFinite(Number(s.score)) && s.score !== null && s.score !== '')
-    .map(s => ({ uid: s.uid, name: players[s.uid].name, score: Number(s.score) }));
-  const dir = game.scoring === 'low' ? 1 : -1;
+  const valid = s => s.gameId === game.id && s.score !== null && s.score !== '' && Number.isFinite(Number(s.score));
+  let entries;
+  if (gameMode(game) === 'team') {
+    const teams = Object.fromEntries(teamsOf(game).filter(t => t.members.length).map(t => [t.key, t]));
+    entries = state.data.scores.filter(s => valid(s) && teams[s.uid])
+      .map(s => ({ uid: s.uid, team: teams[s.uid], name: teams[s.uid].name, score: Number(s.score), detail: s.detail || {} }));
+  } else {
+    entries = state.data.scores.filter(s => valid(s) && players[s.uid])
+      .map(s => ({ uid: s.uid, name: players[s.uid].name, score: Number(s.score), detail: s.detail || {} }));
+  }
+  const dir = isLow(game) ? 1 : -1;
   entries.sort((a, b) => dir * (a.score - b.score) || a.name.localeCompare(b.name));
   entries.forEach((e, i) => {
     e.rank = i > 0 && entries[i - 1].score === e.score ? entries[i - 1].rank : i + 1;
@@ -116,12 +272,28 @@ function rankGame(game) {
   return entries;
 }
 
+// Résultat par joueur : en équipes, chaque membre reçoit la place et les points de son équipe
+function rankGamePlayers(game) {
+  const entries = rankGame(game);
+  if (gameMode(game) !== 'team') return entries;
+  return entries.flatMap(e => e.team.members.map(u => ({ ...e, uid: u, name: state.data.players[u].name, teamName: e.name })));
+}
+
+// Avancement d'un jeu : joueurs (ou équipes) ayant un résultat
+function progressOf(game) {
+  if (gameMode(game) === 'team') {
+    const teams = teamsOf(game).filter(t => t.members.length);
+    return { done: rankGame(game).length, total: teams.length, unit: 'équipes' };
+  }
+  return { done: rankGame(game).length, total: playerList().length, unit: 'scores' };
+}
+
 // Classement général : somme des points ; départage au nombre de 1res places, puis 2es, etc.
 function rankGeneral() {
   const rows = {};
   for (const p of playerList()) rows[p.id] = { uid: p.id, name: p.name, points: 0, played: 0, perGame: {}, places: [] };
   for (const g of sortedGames()) {
-    for (const e of rankGame(g)) {
+    for (const e of rankGamePlayers(g)) {
       const r = rows[e.uid];
       if (!r) continue;
       r.points += e.points;
@@ -150,10 +322,10 @@ function rankGeneral() {
   return list;
 }
 
-function gameStatus(count) {
-  const n = playerList().length;
-  if (!count) return { label: 'À venir', cls: 'todo' };
-  if (n && count >= n) return { label: 'Terminé', cls: 'done' };
+function gameStatus(game) {
+  const { done, total } = progressOf(game);
+  if (!done) return { label: 'À venir', cls: 'todo' };
+  if (total && done >= total) return { label: 'Terminé', cls: 'done' };
   return { label: 'En cours', cls: 'live' };
 }
 
@@ -199,7 +371,7 @@ async function createFirebaseBackend() {
     },
     signOut: () => A.signOut(auth),
     resetPassword: email => A.sendPasswordResetEmail(auth, email),
-    saveScore: (gameId, uid, score) => F.setDoc(F.doc(db, 'scores', `${gameId}_${uid}`), { gameId, uid, score, updatedAt: Date.now() }),
+    saveScore: (gameId, uid, score, extra = {}) => F.setDoc(F.doc(db, 'scores', `${gameId}_${uid}`), { gameId, uid, score, ...extra, updatedAt: Date.now() }),
     deleteScore: (gameId, uid) => F.deleteDoc(F.doc(db, 'scores', `${gameId}_${uid}`)),
     async saveGame({ id, ...game }) {
       if (id) await F.setDoc(F.doc(db, 'games', id), game);
@@ -220,7 +392,7 @@ async function createFirebaseBackend() {
 
 // Mode démo : tout est stocké dans le navigateur (localStorage), tout le monde est admin.
 function createLocalBackend() {
-  const KEY = 'tournoi-demo-v1';
+  const KEY = 'tournoi-demo-v2';
   const UKEY = 'tournoi-demo-user';
   let data = JSON.parse(localStorage.getItem(KEY) || 'null') || seedDemo();
   let uid = localStorage.getItem(UKEY);
@@ -254,10 +426,10 @@ function createLocalBackend() {
     },
     async signOut() { setUser(null); },
     async resetPassword() {},
-    async saveScore(gameId, u, score) {
+    async saveScore(gameId, u, score, extra = {}) {
       const id = `${gameId}_${u}`;
       data.scores = data.scores.filter(s => s.id !== id);
-      data.scores.push({ id, gameId, uid: u, score, updatedAt: Date.now() });
+      data.scores.push({ id, gameId, uid: u, score, ...extra, updatedAt: Date.now() });
       save();
     },
     async deleteScore(gameId, u) { data.scores = data.scores.filter(s => s.id !== `${gameId}_${u}`); save(); },
@@ -295,28 +467,33 @@ function seedDemo() {
     accounts[id] = `${lc(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '')}@demo.fr`;
   });
   const games = [
-    { id: 'g1', order: 1, name: 'Mario Kart 8 Deluxe', emoji: '🏎️', scoring: 'high', unit: 'pts',
-      platform: 'Switch', format: 'Chacun pour soi',
+    { id: 'g1', order: 1, name: 'Mario Kart 8 Deluxe', emoji: '🏎️', mode: 'solo', format: 'Chacun pour soi', scoring: 'high', unit: 'pts', platform: 'Switch',
       rules: "## Format\n- Mode : Grand Prix 150cc, 4 courses\n- Tout le monde court en même temps\n\n## Paramètres de la partie\n- Objets : normaux\n- CPU : aucun\n- Pilote et kart : libres\n\n## Interdits\n- Pas de pause pendant une course\n\nScore à entrer : ton total de points à la fin du Grand Prix." },
-    { id: 'g2', order: 2, name: 'Tetris 99', emoji: '🧱', scoring: 'low', unit: 'place',
-      platform: 'Switch', format: 'Battle royale',
-      rules: "## Format\n- 3 parties en ligne, on garde la **meilleure** place\n\n## Déroulement\n- Chacun lance sa partie au même moment\n- Capture d'écran obligatoire à la fin\n\n## Égalité\n- Le meilleur nombre de K.O. départage\n\nScore à entrer : ta meilleure place (1 = gagné). Le plus petit gagne !" },
-    { id: 'g3', order: 3, name: 'Rocket League', emoji: '⚽', scoring: 'high', unit: 'buts',
-      platform: 'PC / PS5', format: '1 contre 1',
-      rules: "## Format\n- Matchs de 5 minutes, chacun affronte tous les autres\n\n## Paramètres de la partie\n- Terrain : DFH Stadium\n- Mutateurs : aucun\n\n## Égalité\n- But en or en prolongation\n\nScore à entrer : le total de buts marqués sur tous tes matchs." },
-    { id: 'g4', order: 4, name: 'Trackmania', emoji: '⏱️', scoring: 'low', unit: 's',
-      platform: 'PC', format: 'Contre-la-montre',
-      rules: "## Format\n- 10 minutes d'essais libres sur la piste du jour\n\n## Interdits\n- Pas de coupe de circuit\n\nScore à entrer : ton meilleur temps en secondes (ex. 48,215)." },
+    { id: 'g2', order: 2, name: 'Tetris 99', emoji: '🧱', mode: 'br', format: 'Battle royale', unit: 'pts', platform: 'Switch',
+      rounds: 2, killPts: 1, placePts: DEFAULT_BR_POINTS,
+      rules: RULES_TEMPLATES.br },
+    { id: 'g3', order: 3, name: 'Street Fighter 6', emoji: '🥊', mode: 'duel', format: '1 contre 1', unit: 'pts', platform: 'PS5',
+      winPts: 3, drawPts: 1, lossPts: 0, rules: RULES_TEMPLATES.duel },
+    { id: 'g4', order: 4, name: 'Rocket League', emoji: '⚽', mode: 'team', format: 'En équipes', teamSize: 2, unit: 'pts', platform: 'PC / PS5',
+      winPts: 3, drawPts: 1, lossPts: 0,
+      teams: { t1: { name: 'Les Turbos', members: ['p0', 'p1'] }, t2: { name: 'Les Boosters', members: ['p2', 'p3'] } },
+      rules: RULES_TEMPLATES.team },
+    { id: 'g5', order: 5, name: 'Trackmania', emoji: '⏱️', mode: 'chrono', format: 'Contre-la-montre', scoring: 'low', unit: 's', platform: 'PC',
+      rules: RULES_TEMPLATES.chrono },
   ];
-  const raw = {
-    g1: { p0: 52, p1: 39, p2: 58, p3: 39, p4: 27 },
-    g2: { p0: 3, p1: 1, p2: 7, p4: 12 },
-    g3: { p1: 9, p3: 6 },
-  };
   const scores = [];
-  for (const [gameId, byPlayer] of Object.entries(raw)) {
-    for (const [uid, score] of Object.entries(byPlayer)) scores.push({ id: `${gameId}_${uid}`, gameId, uid, score, updatedAt: Date.now() });
-  }
+  const add = (gameId, uid, score, extra = {}) => scores.push({ id: `${gameId}_${uid}`, gameId, uid, score, ...extra, updatedAt: Date.now() });
+  Object.entries({ p0: 52, p1: 39, p2: 58, p3: 39, p4: 27 }).forEach(([u, v]) => add('g1', u, v));
+  const brGame = games[1];
+  Object.entries({
+    p0: [{ place: 2, kills: 3 }, { place: 4, kills: 1 }],
+    p1: [{ place: 1, kills: 5 }, { place: 3, kills: 2 }],
+    p2: [{ place: 5, kills: 0 }, { place: 1, kills: 4 }],
+    p4: [{ place: 3, kills: 1 }],
+  }).forEach(([u, list]) => { const detail = { games: list }; add('g2', u, scoreFromDetail(brGame, detail), { detail }); });
+  Object.entries({ p0: { w: 3, d: 0, l: 1 }, p1: { w: 2, d: 1, l: 1 }, p3: { w: 1, d: 0, l: 3 } })
+    .forEach(([u, detail]) => add('g3', u, scoreFromDetail(games[2], detail), { detail }));
+  add('g4', 'team-t1', scoreFromDetail(games[3], { w: 2, d: 1, l: 0 }), { detail: { w: 2, d: 1, l: 0 }, teamId: 't1' });
   return { config: { ...DEFAULT_CONFIG, name: 'Les Olympiades du week-end' }, games, players, scores, accounts };
 }
 
@@ -350,7 +527,7 @@ function viewGeneral() {
       state.user ? '' : '<button class="btn btn-primary" data-action="login" data-mode="signup">Créer un compte</button>');
   }
   const rows = rankGeneral();
-  const done = games.filter(g => rankGame(g).length >= players.length).length;
+  const done = games.filter(g => gameStatus(g).cls === 'done').length;
   const pts = config().points;
   const ranked = rows.filter(r => r.rank);
 
@@ -394,7 +571,7 @@ function viewGeneral() {
             <td class="name">${esc(r.name)}${r.uid === state.user?.uid ? ' <em class="you">toi</em>' : ''}</td>
             ${games.map(g => {
               const e = r.perGame[g.id];
-              return `<td class="col-game">${e ? `<span class="pos ${rankCls(e.rank)}" title="${fmt(e.score)} ${esc(g.unit || '')} · ${e.points} pts">${ordinal(e.rank)}</span>` : '<span class="pos none">–</span>'}</td>`;
+              return `<td class="col-game">${e ? `<span class="pos ${rankCls(e.rank)}" title="${esc(scoreText(g, e))}${e.teamName ? ` · ${esc(e.teamName)}` : ''} · ${e.points} pts">${ordinal(e.rank)}</span>` : '<span class="pos none">–</span>'}</td>`;
             }).join('')}
             <td class="col-pts">${r.rank ? `<b>${fmt(r.points)}</b>` : '<span class="muted">–</span>'}</td>
           </tr>`).join('')}
@@ -434,7 +611,7 @@ function viewPlayers() {
       </div>
       ${games.length ? `<div class="player-games">${games.map(g => {
         const e = r.perGame[g.id];
-        const tip = e ? `${g.name} · ${fmt(e.score)} ${g.unit || ''}` : `${g.name} · pas encore joué`;
+        const tip = e ? `${g.name} · ${scoreText(g, e)}${e.teamName ? ` · ${e.teamName}` : ''}` : `${g.name} · pas encore joué`;
         return `<a href="#/jeux/${encodeURIComponent(g.id)}" class="pg ${e ? rankCls(e.rank) : 'none'}" title="${esc(tip)}"><span>${esc(g.emoji || '🎮')}</span>${e ? ordinal(e.rank) : '–'}</a>`;
       }).join('')}</div>` : ''}
     </article>`;
@@ -449,48 +626,118 @@ function viewGames() {
   }
   return `<section class="games-grid">${games.map(g => {
     const entries = rankGame(g);
-    const st = gameStatus(entries.length);
+    const st = gameStatus(g);
+    const pr = progressOf(g);
     const leader = entries[0];
-    const mine = entries.find(e => e.uid === state.user?.uid);
+    const mine = rankGamePlayers(g).find(e => e.uid === state.user?.uid);
     return `<a class="card game-card" href="#/jeux/${encodeURIComponent(g.id)}">
       <div class="game-card-top"><span class="emoji">${esc(g.emoji || '🎮')}</span><span class="chip ${st.cls}">${st.label}</span></div>
       <h3>${esc(g.name)}</h3>
       ${gameMeta(g).length ? `<p class="game-meta">${gameMeta(g).map(t => `<span>${t}</span>`).join('')}</p>` : ''}
       <p class="muted small">${scoringLabel(g)}</p>
       <div class="game-card-foot">
-        <span>${leader ? `🥇 <b>${esc(leader.name)}</b> · ${fmt(leader.score)} ${esc(g.unit || '')}` : '<span class="muted">Pas encore de score</span>'}</span>
+        <span>${leader ? `🥇 <b>${esc(leader.name)}</b> · ${esc(scoreText(g, leader))}` : '<span class="muted">Pas encore de score</span>'}</span>
         ${mine ? `<span class="pos ${rankCls(mine.rank)}">${ordinal(mine.rank)}</span>` : ''}
       </div>
-      <div class="mini-progress"><i style="width:${playerList().length ? (entries.length / playerList().length) * 100 : 0}%"></i></div>
-      <small class="muted">${entries.length}/${playerList().length} scores</small>
+      <div class="mini-progress"><i style="width:${pr.total ? Math.min(100, (pr.done / pr.total) * 100) : 0}%"></i></div>
+      <small class="muted">${pr.done}/${pr.total} ${pr.unit}</small>
     </a>`;
   }).join('')}</section>`;
 }
 
-function scoreForm(g, uid, current, label = 'Ton score') {
-  const val = current ?? '';
+// Champs de saisie selon le format. `s` = résultat existant (ou null), `pfx` = préfixe d'id unique.
+function scoreFields(g, s, pfx, label = 'Ton score') {
+  const m = gameMode(g);
+  const d = s?.detail || {};
+  const numInput = (name, val, extra = '') => `<input id="${pfx}-${name}" name="${name}" type="number" inputmode="numeric" min="0" step="1" autocomplete="off" value="${esc(val ?? '')}" ${extra}>`;
+  if (m === 'chrono') {
+    return `<label class="field"><span>${label === 'Ton score' ? 'Ton meilleur temps' : label}</span>
+      <div class="input-unit"><input id="${pfx}-score" name="score" type="text" inputmode="decimal" autocomplete="off" placeholder="ex. 1:23,456" value="${s ? esc(fmtTime(s.score, false)) : ''}" required><em>min:s</em></div></label>`;
+  }
+  if (m === 'br') {
+    const games = Array.isArray(d.games) ? d.games : [];
+    return `<div class="field"><span>${label === 'Ton score' ? 'Tes parties' : label}</span>
+      <div class="br-rows">${Array.from({ length: brRounds(g) }, (_, i) => `
+        <div class="br-row"><b>Partie ${i + 1}</b>
+          <label><small>Place</small>${numInput(`place${i}`, games[i]?.place, `min="1" placeholder="ex. 3"${i === 0 ? ' required' : ''}`)}</label>
+          <label><small>Élim.</small>${numInput(`kills${i}`, games[i]?.kills, 'placeholder="0"')}</label>
+        </div>`).join('')}</div></div>`;
+  }
+  if (m === 'duel' || m === 'team') {
+    return `<div class="field"><span>${label === 'Ton score' ? (m === 'team' ? 'Bilan de l’équipe' : 'Ton bilan') : label}</span>
+      <div class="wdl">
+        <label class="w"><small>Victoires</small>${numInput('w', d.w, 'placeholder="0"')}</label>
+        <label class="d"><small>Nuls</small>${numInput('d', d.d, 'placeholder="0"')}</label>
+        <label class="l"><small>Défaites</small>${numInput('l', d.l, 'placeholder="0"')}</label>
+      </div></div>`;
+  }
+  return `<label class="field"><span>${label}</span>
+    <div class="input-unit">
+      <input id="${pfx}-score" name="score" type="text" inputmode="decimal" autocomplete="off" value="${s ? esc(String(s.score).replace('.', ',')) : ''}" placeholder="ex. 12" required>
+      ${g.unit ? `<em>${esc(g.unit)}</em>` : ''}
+    </div>
+  </label>`;
+}
+
+// `key` = uid du joueur, ou « team-<id> » pour une équipe
+function scoreForm(g, key, label) {
+  const s = scoreOf(g.id, key);
   return `<form class="score-form" data-form="score" data-game="${esc(g.id)}">
-    <input type="hidden" name="uid" value="${esc(uid)}">
-    <label class="field"><span>${label}</span>
-      <div class="input-unit">
-        <input id="score-${esc(g.id)}-${esc(uid)}" name="score" type="text" inputmode="decimal" autocomplete="off" value="${esc(String(val).replace('.', ','))}" placeholder="ex. 12" required>
-        ${g.unit ? `<em>${esc(g.unit)}</em>` : ''}
-      </div>
-    </label>
+    <input type="hidden" name="uid" value="${esc(key)}">
+    ${scoreFields(g, s, `sc-${g.id}-${key}`, label)}
+    ${s && scoreDetail(g, s) ? `<p class="muted small">Actuellement : <b>${esc(scoreText(g, s))}</b> · ${esc(scoreDetail(g, s))}</p>` : ''}
     <div class="row">
-      <button class="btn btn-primary" type="submit">${current != null ? 'Mettre à jour' : 'Enregistrer'}</button>
-      ${current != null ? `<button type="button" class="btn btn-ghost" data-action="delete-score" data-game="${esc(g.id)}" data-uid="${esc(uid)}">Effacer</button>` : ''}
+      <button class="btn btn-primary" type="submit">${s ? 'Mettre à jour' : 'Enregistrer'}</button>
+      ${s ? `<button type="button" class="btn btn-ghost" data-action="delete-score" data-game="${esc(g.id)}" data-uid="${esc(key)}">Effacer</button>` : ''}
     </div>
   </form>`;
+}
+
+// Carte « Mon score » / « Mon équipe » selon le format
+function myScoreBlock(g, uid) {
+  if (gameMode(g) !== 'team') return scoreForm(g, uid);
+  const t = teamOfPlayer(g, uid);
+  if (!t) return '<p class="muted">Tu n’es dans aucune équipe pour ce jeu. L’organisateur doit t’en attribuer une.</p>';
+  return `<p class="team-line">👥 <b>${esc(t.name)}</b> <span class="muted">· ${t.members.map(u => esc(state.data.players[u].name)).join(', ')}</span></p>
+    ${scoreForm(g, t.key)}`;
+}
+
+// Explication automatique du comptage des points
+function scoringExplain(g) {
+  const m = gameMode(g);
+  const p = wdlPts(g);
+  const plural = n => (Math.abs(n) > 1 ? 's' : '');
+  const wdl = `<li><b>Victoire</b> ${fmt(p.w)} pt${plural(p.w)} · <b>Nul</b> ${fmt(p.d)} pt${plural(p.d)} · <b>Défaite</b> ${fmt(p.l)} pt${plural(p.l)}</li>`;
+  const lines = {
+    solo: [`<li>Chacun entre son score${g.unit ? ` en <b>${esc(g.unit)}</b>` : ''}.</li>`, `<li>${isLow(g) ? 'Le plus <b>petit</b>' : 'Le plus <b>grand</b>'} score gagne.</li>`],
+    chrono: ['<li>Chacun entre son <b>meilleur temps</b> (ex. 1:23,456).</li>', '<li>Le temps le plus <b>court</b> gagne.</li>'],
+    br: [
+      `<li><b>${brRounds(g)} partie${brRounds(g) > 1 ? 's' : ''}</b> : pour chacune, ta place et tes éliminations.</li>`,
+      `<li><b>Placement</b> : ${brPoints(g).map((v, i) => `${ordinal(i + 1)} ${fmt(v)}`).join(' · ')} · au-delà 0</li>`,
+      `<li><b>Élimination</b> : +${fmt(num(g.killPts, 1))} pt${plural(num(g.killPts, 1))} chacune.</li>`,
+      '<li>Les points de toutes les parties s’additionnent, le plus gros total gagne.</li>'],
+    duel: ['<li>Chacun entre son bilan de matchs.</li>', wdl, '<li>Le plus de points gagne.</li>'],
+    team: ['<li>Un membre entre le bilan de l’équipe.</li>', wdl, '<li>Tous les membres reçoivent la <b>place et les points</b> de leur équipe au classement général.</li>'],
+  }[m];
+  const pts = config().points;
+  lines.push(`<li><b>Au général</b> : ${pts.slice(0, 4).map((v, i) => `${ordinal(i + 1)} ${fmt(v)} pts`).join(' · ')}${pts.length > 4 ? '…' : ''}</li>`);
+  return `<div class="scoring-box"><h4><span class="ri">🧮</span>Comment on compte les points</h4><ul>${lines.join('')}</ul></div>`;
 }
 
 function viewGame(id) {
   const g = state.data.games.find(x => x.id === id);
   if (!g) return empty('Jeu introuvable', 'Il a peut-être été supprimé.', '<a class="btn btn-ghost" href="#/jeux">← Tous les jeux</a>');
+  const mode = gameMode(g);
+  const isTeam = mode === 'team';
   const entries = rankGame(g);
-  const st = gameStatus(entries.length);
-  const waiting = playerList().filter(p => !entries.some(e => e.uid === p.id));
-  const mine = state.user && scoreOf(g.id, state.user.uid);
+  const st = gameStatus(g);
+  const teams = teamsOf(g);
+  const myTeam = state.user && teamOfPlayer(g, state.user.uid);
+  const isMine = e => (isTeam ? e.uid === myTeam?.key : e.uid === state.user?.uid);
+  const waiting = isTeam
+    ? teams.filter(t => t.members.length && !entries.some(e => e.uid === t.key)).map(t => t.name)
+    : playerList().filter(p => !entries.some(e => e.uid === p.id)).map(p => p.name);
+  const noTeam = isTeam ? playerList().filter(p => !teamOfPlayer(g, p.id)).map(p => p.name) : [];
 
   let scoreCard;
   if (!state.user) {
@@ -498,26 +745,38 @@ function viewGame(id) {
   } else if (!me()) {
     scoreCard = `<p class="muted">Crée d’abord ton profil joueur.</p><a class="btn btn-primary" href="#/moi">Créer mon profil</a>`;
   } else {
-    scoreCard = scoreForm(g, state.user.uid, mine?.score);
+    scoreCard = myScoreBlock(g, state.user.uid);
   }
 
-  const adminCard = isAdmin() && playerList().length ? `
+  const targets = isTeam
+    ? teams.filter(t => t.members.length).map(t => ({ key: t.key, name: t.name }))
+    : playerList().map(p => ({ key: p.id, name: p.name }));
+  const adminCard = isAdmin() ? `
     <section class="card">
       <h3>Saisie organisateur</h3>
-      <p class="muted small">Entrer ou corriger le score de n’importe quel joueur.</p>
-      <form class="score-form" data-form="score" data-game="${esc(g.id)}">
-        <label class="field"><span>Joueur</span>
-          <select id="admin-player-${esc(g.id)}" name="uid">${playerList().map(p => {
-            const s = scoreOf(g.id, p.id);
-            return `<option value="${esc(p.id)}">${esc(p.name)}${s ? ` (${fmt(s.score)})` : ''}</option>`;
+      <p class="muted small">Entrer ou corriger le résultat ${isTeam ? 'de n’importe quelle équipe' : 'de n’importe quel joueur'}.</p>
+      ${targets.length ? `<form class="score-form" data-form="score" data-game="${esc(g.id)}">
+        <label class="field"><span>${isTeam ? 'Équipe' : 'Joueur'}</span>
+          <select id="admin-player-${esc(g.id)}" name="uid">${targets.map(t => {
+            const s = scoreOf(g.id, t.key);
+            return `<option value="${esc(t.key)}">${esc(t.name)}${s ? ` (${esc(scoreText(g, s))})` : ''}</option>`;
           }).join('')}</select>
         </label>
-        <label class="field"><span>Score</span>
-          <div class="input-unit"><input id="admin-score-${esc(g.id)}" name="score" type="text" inputmode="decimal" autocomplete="off" required>${g.unit ? `<em>${esc(g.unit)}</em>` : ''}</div>
-        </label>
+        ${scoreFields(g, null, `admin-${g.id}`, 'Résultat')}
         <div class="row"><button class="btn btn-primary" type="submit">Enregistrer</button>
         <button type="button" class="btn btn-ghost" data-action="edit-game" data-id="${esc(g.id)}">Modifier le jeu</button></div>
-      </form>
+      </form>` : `<p class="muted">${isTeam ? 'Aucune équipe : compose-les dans « Modifier le jeu ».' : 'Aucun joueur.'}</p>
+        <button type="button" class="btn btn-ghost" data-action="edit-game" data-id="${esc(g.id)}">Modifier le jeu</button>`}
+    </section>` : '';
+
+  const teamsCard = isTeam ? `
+    <section class="card">
+      <h3>👥 Les équipes</h3>
+      ${teams.length ? `<div class="team-list">${teams.map(t => `<div class="team-item ${t.key === myTeam?.key ? 'is-me' : ''}">
+        <b>${esc(t.name)}</b>
+        <div>${t.members.length ? t.members.map(u => `<span class="tag">${esc(state.data.players[u].name)}</span>`).join(' ') : '<span class="muted small">Aucun membre</span>'}</div>
+      </div>`).join('')}</div>` : '<p class="muted">Les équipes n’ont pas encore été composées.</p>'}
+      ${noTeam.length ? `<p class="waiting"><span class="muted">Sans équipe :</span> ${noTeam.map(n => `<span class="tag">${esc(n)}</span>`).join(' ')}</p>` : ''}
     </section>` : '';
 
   return `
@@ -526,37 +785,39 @@ function viewGame(id) {
     <span class="emoji big">${esc(g.emoji || '🎮')}</span>
     <div>
       <h2>${esc(g.name)}</h2>
-      <p class="muted">${scoringLabel(g)}${g.unit ? ` · en ${esc(g.unit)}` : ''}</p>
+      <p class="muted">${FORMATS[mode].icon} ${esc(formatLabel(g))} · ${scoringLabel(g)}</p>
     </div>
     <span class="chip ${st.cls}">${st.label}</span>
   </section>
 
   <div class="game-layout">
     <div class="stack">
-      ${entries.length ? `<section class="card podium-card">${podium(entries, e => `${fmt(e.score)} ${esc(g.unit || '')}`)}</section>` : ''}
+      ${entries.length ? `<section class="card podium-card">${podium(entries.map(e => ({ ...e, uid: isMine(e) ? state.user?.uid : e.uid })), e => esc(scoreText(g, e)))}</section>` : ''}
       <section class="card">
         <h3 class="section-title">Classement du jeu</h3>
         ${entries.length ? `<div class="table-wrap"><table class="rank-table">
-          <thead><tr><th class="col-rank">#</th><th>Joueur</th><th class="num">Score</th><th class="num">Points</th></tr></thead>
-          <tbody>${entries.map(e => `<tr class="${rankCls(e.rank)} ${e.uid === state.user?.uid ? 'is-me' : ''}">
+          <thead><tr><th class="col-rank">#</th><th>${isTeam ? 'Équipe' : 'Joueur'}</th><th class="num">Score</th><th class="num">Points</th></tr></thead>
+          <tbody>${entries.map(e => `<tr class="${rankCls(e.rank)} ${isMine(e) ? 'is-me' : ''}">
             <td class="col-rank"><span class="rank-badge ${rankCls(e.rank)}">${medal(e.rank)}</span></td>
-            <td class="name">${esc(e.name)}${e.uid === state.user?.uid ? ' <em class="you">toi</em>' : ''}</td>
-            <td class="num">${fmt(e.score)} <small class="muted">${esc(g.unit || '')}</small></td>
-            <td class="num"><b>+${e.points}</b></td>
+            <td class="name">${esc(e.name)}${isMine(e) ? ` <em class="you">${isTeam ? 'ton équipe' : 'toi'}</em>` : ''}${isTeam ? `<small class="sub">${e.team.members.map(u => esc(state.data.players[u].name)).join(', ')}</small>` : ''}</td>
+            <td class="num">${esc(scoreText(g, e))}${scoreDetail(g, e) ? `<small class="sub">${esc(scoreDetail(g, e))}</small>` : ''}</td>
+            <td class="num"><b>+${e.points}</b>${isTeam ? '<small class="sub">par joueur</small>' : ''}</td>
           </tr>`).join('')}</tbody></table></div>` : '<p class="muted">Aucun score pour le moment. Sois le premier !</p>'}
-        ${waiting.length ? `<p class="waiting"><span class="muted">En attente :</span> ${waiting.map(p => `<span class="tag">${esc(p.name)}</span>`).join(' ')}</p>` : ''}
+        ${waiting.length ? `<p class="waiting"><span class="muted">En attente :</span> ${waiting.map(n => `<span class="tag">${esc(n)}</span>`).join(' ')}</p>` : ''}
       </section>
+      ${teamsCard}
     </div>
     <div class="stack">
-      <section class="card highlight"><h3>Mon score</h3>${scoreCard}</section>
+      <section class="card highlight"><h3>${isTeam ? 'Mon équipe' : 'Mon score'}</h3>${scoreCard}</section>
       <section class="card rules-card">
         <h3>🎮 Règles du jeu</h3>
         <div class="rules-facts">
           ${g.platform ? `<div><small>Plateforme</small><b>${esc(g.platform)}</b></div>` : ''}
-          ${g.format ? `<div><small>Format</small><b>${esc(g.format)}</b></div>` : ''}
-          <div><small>Victoire</small><b>${g.scoring === 'low' ? 'Plus petit score' : 'Plus grand score'}</b></div>
-          ${g.unit ? `<div><small>Unité</small><b>${esc(g.unit)}</b></div>` : ''}
+          <div><small>Format</small><b>${FORMATS[mode].icon} ${esc(formatLabel(g))}</b></div>
+          <div><small>Victoire</small><b>${{ chrono: 'Meilleur temps', solo: isLow(g) ? 'Plus petit score' : 'Plus grand score' }[mode] || 'Plus de points'}</b></div>
+          <div><small>Unité</small><b>${mode === 'chrono' ? 'temps' : esc(unitOf(g) || '–')}</b></div>
         </div>
+        ${scoringExplain(g)}
         <div class="rules">${g.rules ? renderRules(g.rules) : '<p class="muted">Les règles n’ont pas encore été écrites.</p>'}</div>
       </section>
       ${adminCard}
@@ -586,12 +847,11 @@ function viewMe() {
     <button class="btn btn-ghost" data-action="rename-player" data-uid="${esc(p.id)}">Modifier mon nom</button>
   </section>
   ${games.length ? `<section class="my-games">${games.map(g => {
-    const e = rankGame(g).find(x => x.uid === p.id);
-    const s = scoreOf(g.id, p.id);
+    const e = rankGamePlayers(g).find(x => x.uid === p.id);
     return `<article class="card my-game">
-      <header><span class="emoji">${esc(g.emoji || '🎮')}</span><div class="grow"><h3><a href="#/jeux/${encodeURIComponent(g.id)}">${esc(g.name)}</a></h3><p class="muted small">${scoringLabel(g)}</p></div>
+      <header><span class="emoji">${esc(g.emoji || '🎮')}</span><div class="grow"><h3><a href="#/jeux/${encodeURIComponent(g.id)}">${esc(g.name)}</a></h3><p class="muted small">${FORMATS[gameMode(g)].icon} ${esc(formatLabel(g))} · ${scoringLabel(g)}</p></div>
       ${e ? `<span class="pos ${rankCls(e.rank)}">${ordinal(e.rank)}</span>` : ''}</header>
-      ${scoreForm(g, p.id, s?.score)}
+      ${myScoreBlock(g, p.id)}
     </article>`;
   }).join('')}</section>` : empty('Aucun jeu pour l’instant', 'Les jeux apparaîtront ici dès que l’organisateur les aura créés.')}`;
 }
@@ -614,7 +874,7 @@ function viewAdmin() {
     <div class="card-head"><h3 class="section-title">Jeux (${games.length})</h3><button class="btn btn-primary btn-sm" data-action="edit-game">+ Ajouter un jeu</button></div>
     ${games.map(g => `<div class="list-row">
       <span class="emoji">${esc(g.emoji || '🎮')}</span>
-      <div class="grow"><b>${esc(g.name)}</b><br><small class="muted">${scoringLabel(g)} · ${rankGame(g).length} score(s)</small></div>
+      <div class="grow"><b>${esc(g.name)}</b><br><small class="muted">${FORMATS[gameMode(g)].icon} ${esc(formatLabel(g))} · ${progressOf(g).done}/${progressOf(g).total} ${progressOf(g).unit}</small></div>
       <button class="btn btn-ghost btn-sm" data-action="edit-game" data-id="${esc(g.id)}">Modifier</button>
       <button class="btn btn-danger btn-sm" data-action="delete-game" data-id="${esc(g.id)}">Supprimer</button>
     </div>`).join('') || '<p class="muted">Aucun jeu.</p>'}
@@ -786,34 +1046,99 @@ function authModal(mode = 'login') {
 }
 
 function gameModal(g = {}) {
+  const mode = g.id ? gameMode(g) : 'solo';
+  const p = wdlPts(g);
+  const teams = teamsOf(g);
+  const nTeams = Math.max(2, Math.min(MAX_TEAMS, teams.length || 2));
+  const teamName = i => teams[i]?.name || `Équipe ${i + 1}`;
+  const players = playerList();
   openModal(`<h2>${g.id ? 'Modifier le jeu' : 'Nouveau jeu'}</h2>
-    <form data-form="game" data-id="${esc(g.id || '')}" class="stack">
+    <form data-form="game" data-id="${esc(g.id || '')}" class="stack game-form">
       <div class="grid-name">
         <label class="field"><span>Emoji</span><input name="emoji" maxlength="8" value="${esc(g.emoji || '🎮')}"></label>
         <label class="field"><span>Nom du jeu</span><input name="name" required maxlength="40" value="${esc(g.name || '')}"></label>
       </div>
-      <div class="grid-3">
+      <div class="grid-2">
+        <label class="field"><span>Format</span>
+          <select name="mode">${Object.entries(FORMATS).map(([k, f]) => `<option value="${k}" ${k === mode ? 'selected' : ''}>${f.icon} ${f.label}</option>`).join('')}</select></label>
+        <label class="field"><span>Plateforme</span><input name="platform" maxlength="30" list="dl-platforms" placeholder="Switch, PS5, PC…" value="${esc(g.platform || '')}"></label>
+      </div>
+      <datalist id="dl-platforms">${['Switch', 'PS5', 'Xbox Series', 'PC', 'Mobile', 'Rétro'].map(v => `<option value="${v}">`).join('')}</datalist>
+      <p class="format-hint muted small" data-hint></p>
+
+      <div class="grid-3" data-for="solo">
         <label class="field"><span>Qui gagne ?</span>
           <select name="scoring">
             <option value="high" ${g.scoring !== 'low' ? 'selected' : ''}>Plus grand score</option>
             <option value="low" ${g.scoring === 'low' ? 'selected' : ''}>Plus petit score</option>
           </select></label>
-        <label class="field"><span>Unité</span><input name="unit" maxlength="12" placeholder="pts, s, place, buts…" value="${esc(g.unit || '')}"></label>
-        <label class="field"><span>Ordre</span><input name="order" type="number" value="${esc(g.order ?? state.data.games.length + 1)}"></label>
+        <label class="field"><span>Unité</span><input name="unit" maxlength="12" placeholder="pts, kills, niveau…" value="${esc(mode === 'solo' ? g.unit || '' : '')}"></label>
+        <span></span>
       </div>
-      <div class="grid-2">
-        <label class="field"><span>Plateforme</span><input name="platform" maxlength="30" list="dl-platforms" placeholder="Switch, PS5, PC…" value="${esc(g.platform || '')}"></label>
-        <label class="field"><span>Format</span><input name="format" maxlength="30" list="dl-formats" placeholder="1 contre 1, chacun pour soi…" value="${esc(g.format || '')}"></label>
+
+      <div class="stack" data-for="br">
+        <div class="grid-2">
+          <label class="field"><span>Nombre de parties</span><select name="rounds">${[1, 2, 3, 4, 5, 6].map(n => `<option ${n === brRounds(g) ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+          <label class="field"><span>Points par élimination</span><input name="killPts" type="number" step="any" min="0" value="${esc(num(g.killPts, 1))}"></label>
+        </div>
+        <label class="field"><span>Points de placement (1er, 2e, 3e…)</span><input name="placePts" value="${esc(brPoints(g).join(', '))}"></label>
       </div>
-      <datalist id="dl-platforms">${['Switch', 'PS5', 'Xbox Series', 'PC', 'Mobile', 'Rétro'].map(v => `<option value="${v}">`).join('')}</datalist>
-      <datalist id="dl-formats">${['1 contre 1', 'Chacun pour soi', 'En équipes', 'Contre-la-montre', 'Score attack', 'Battle royale', 'Coopération'].map(v => `<option value="${v}">`).join('')}</datalist>
+
+      <div class="grid-3" data-for="duel team">
+        <label class="field"><span>Pts victoire</span><input name="winPts" type="number" step="any" value="${esc(p.w)}"></label>
+        <label class="field"><span>Pts nul</span><input name="drawPts" type="number" step="any" value="${esc(p.d)}"></label>
+        <label class="field"><span>Pts défaite</span><input name="lossPts" type="number" step="any" value="${esc(p.l)}"></label>
+      </div>
+
+      <div class="stack team-editor" data-for="team">
+        <div class="grid-2">
+          <label class="field"><span>Taille des équipes</span><select name="teamSize">${[2, 3, 4, 5, 6].map(n => `<option value="${n}" ${n === Number(g.teamSize || 2) ? 'selected' : ''}>${n}v${n}</option>`).join('')}</select></label>
+          <label class="field"><span>Nombre d’équipes</span><select name="nTeams">${Array.from({ length: MAX_TEAMS - 1 }, (_, i) => i + 2).map(n => `<option ${n === nTeams ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        </div>
+        <div class="field"><span>Noms des équipes</span>
+          <div class="team-names">${Array.from({ length: MAX_TEAMS }, (_, i) => `<input name="team${i}" maxlength="30" data-team-name="${i}" value="${esc(teamName(i))}">`).join('')}</div>
+        </div>
+        <div class="field"><span>Composition</span>
+          ${players.length ? `<div class="team-assign">${players.map(pl => {
+            const cur = teams.findIndex(t => t.members.includes(pl.id));
+            return `<label><b>${esc(pl.name)}</b><select name="pt_${esc(pl.id)}"><option value="">— sans équipe</option>${Array.from({ length: MAX_TEAMS }, (_, i) => `<option value="${i}" data-team-opt="${i}" ${cur === i ? 'selected' : ''}>${esc(teamName(i))}</option>`).join('')}</select></label>`;
+          }).join('')}</div>` : '<p class="muted small">Aucun joueur inscrit pour le moment.</p>'}
+          <small class="muted" data-size-warn></small>
+        </div>
+      </div>
+
+      <label class="field"><span>Ordre</span><input name="order" type="number" value="${esc(g.order ?? state.data.games.length + 1)}"></label>
       <div class="field">
-        <div class="field-head"><span>Règles du jeu</span><button type="button" class="btn btn-ghost btn-sm" data-action="rules-template">✨ Modèle jeu vidéo</button></div>
+        <div class="field-head"><span>Règles du jeu</span><button type="button" class="btn btn-ghost btn-sm" data-action="rules-template">✨ Modèle pour ce format</button></div>
         <textarea name="rules" rows="11" placeholder="## Format&#10;- Mode : chacun pour soi&#10;&#10;## Paramètres de la partie&#10;- Objets : activés&#10;&#10;Score à entrer : …">${esc(g.rules || '')}</textarea>
-        <small class="muted">Astuce : « ## Titre » crée une section, « - » une liste, « Score à entrer : … » un encadré.</small>
+        <small class="muted">Astuce : « ## Titre » crée une section, « - » une liste, « Score à entrer : … » un encadré. Le calcul des points est expliqué automatiquement.</small>
       </div>
       <button class="btn btn-primary btn-block" type="submit">Enregistrer</button>
     </form>`);
+  syncGameForm($('#modal form[data-form=game]'));
+}
+
+// Affiche les réglages propres au format choisi, et tient les équipes à jour
+function syncGameForm(form) {
+  if (!form) return;
+  const mode = form.mode.value;
+  form.querySelectorAll('[data-for]').forEach(el => { el.hidden = !el.dataset.for.split(' ').includes(mode); });
+  form.querySelector('[data-hint]').textContent = FORMATS[mode]?.hint || '';
+  if (!form.nTeams) return;
+  const n = Number(form.nTeams.value);
+  form.querySelectorAll('[data-team-name]').forEach(inp => { inp.hidden = Number(inp.dataset.teamName) >= n; });
+  form.querySelectorAll('[data-team-opt]').forEach(opt => {
+    const i = Number(opt.dataset.teamOpt);
+    opt.hidden = opt.disabled = i >= n;
+    opt.textContent = form[`team${i}`].value.trim() || `Équipe ${i + 1}`;
+  });
+  form.querySelectorAll('.team-assign select').forEach(sel => { if (sel.value !== '' && Number(sel.value) >= n) sel.value = ''; });
+  // Prévient si une équipe dépasse la taille choisie
+  const size = Number(form.teamSize.value);
+  const counts = Array(n).fill(0);
+  form.querySelectorAll('.team-assign select').forEach(sel => { if (sel.value !== '') counts[Number(sel.value)]++; });
+  const over = counts.map((c, i) => (c > size ? form[`team${i}`].value.trim() || `Équipe ${i + 1}` : null)).filter(Boolean);
+  form.querySelector('[data-size-warn]').textContent = over.length ? `⚠️ Plus de ${size} joueurs dans : ${over.join(', ')}` : '';
 }
 
 function renameModal(uid) {
@@ -885,12 +1210,52 @@ const formHandlers = {
   },
   async score(fd, form) {
     if (!state.user) throw new Error('Connecte-toi d’abord.');
-    const uid = fd.uid || state.user.uid;
-    if (uid !== state.user.uid && !isAdmin()) throw new Error('Tu ne peux modifier que ton propre score.');
-    const score = parseScore(fd.score);
-    await state.backend.saveScore(form.dataset.game, uid, score);
-    const name = state.data.players[uid]?.name;
-    toast(uid === state.user.uid ? 'Score enregistré ✔' : `Score de ${name} enregistré ✔`);
+    const g = state.data.games.find(x => x.id === form.dataset.game);
+    if (!g) throw new Error('Jeu introuvable.');
+    const mode = gameMode(g);
+    const key = fd.uid || state.user.uid;
+    const extra = {};
+    if (key.startsWith('team-')) {
+      const t = teamsOf(g).find(x => x.key === key);
+      if (!t) throw new Error('Équipe introuvable.');
+      if (!isAdmin() && !t.members.includes(state.user.uid)) throw new Error('Tu ne peux modifier que le résultat de ton équipe.');
+      extra.teamId = t.id;
+    } else if (key !== state.user.uid && !isAdmin()) {
+      throw new Error('Tu ne peux modifier que ton propre score.');
+    }
+    const int = (v, min = 0) => {
+      if (v === '' || v == null) return null;
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < min) throw new Error(`Entre un nombre entier${min ? ` à partir de ${min}` : ' positif'}.`);
+      return n;
+    };
+    let score;
+    if (mode === 'chrono') {
+      score = parseTime(fd.score);
+    } else if (mode === 'br') {
+      const games = [];
+      for (let i = 0; i < brRounds(g); i++) {
+        const place = int(fd[`place${i}`], 1);
+        const kills = int(fd[`kills${i}`]);
+        if (place == null && kills == null) continue;
+        if (place == null) throw new Error(`Partie ${i + 1} : indique ta place.`);
+        games.push({ place, kills: kills ?? 0 });
+      }
+      if (!games.length) throw new Error('Entre au moins une partie.');
+      extra.detail = { games };
+      score = scoreFromDetail(g, extra.detail);
+    } else if (mode === 'duel' || mode === 'team') {
+      const d = { w: int(fd.w) ?? 0, d: int(fd.d) ?? 0, l: int(fd.l) ?? 0 };
+      if (!d.w && !d.d && !d.l) throw new Error('Entre au moins un match joué.');
+      extra.detail = d;
+      score = scoreFromDetail(g, d);
+    } else {
+      score = parseScore(fd.score);
+    }
+    await state.backend.saveScore(g.id, key, score, extra);
+    const who = key.startsWith('team-') ? teamsOf(g).find(x => x.key === key)?.name : state.data.players[key]?.name;
+    const mineKey = key === state.user.uid || key === teamOfPlayer(g, state.user.uid)?.key;
+    toast(mineKey ? `Score enregistré ✔ (${scoreText(g, { score })})` : `Score de ${who} enregistré ✔`);
   },
   async config(fd) {
     const points = fd.points.split(/[,;\s]+/).filter(Boolean).map(Number);
@@ -901,17 +1266,40 @@ const formHandlers = {
   async game(fd, form) {
     const name = fd.name.trim();
     if (!name) throw new Error('Le jeu doit avoir un nom.');
-    await state.backend.saveGame({
+    const mode = FORMATS[fd.mode] ? fd.mode : 'solo';
+    const numOr = (v, d) => { const n = num(String(v ?? '').replace(',', '.'), NaN); return Number.isFinite(n) ? n : d; };
+    const game = {
       ...(form.dataset.id ? { id: form.dataset.id } : {}),
       name,
       emoji: fd.emoji.trim() || '🎮',
-      scoring: fd.scoring === 'low' ? 'low' : 'high',
-      unit: fd.unit.trim(),
-      order: Number(fd.order) || 0,
+      mode,
+      format: FORMATS[mode].label,
       platform: (fd.platform || '').trim(),
-      format: (fd.format || '').trim(),
+      scoring: mode === 'solo' ? (fd.scoring === 'low' ? 'low' : 'high') : mode === 'chrono' ? 'low' : 'high',
+      unit: mode === 'solo' ? (fd.unit || '').trim() : unitOf({ mode }),
+      order: Number(fd.order) || 0,
       rules: fd.rules.trim(),
-    });
+    };
+    if (mode === 'br') {
+      const placePts = String(fd.placePts || '').split(/[;\s,]+/).filter(Boolean).map(x => Number(x.replace(',', '.')));
+      if (placePts.some(x => !Number.isFinite(x))) throw new Error('Points de placement : une liste de nombres, ex. 12, 9, 7, 5');
+      Object.assign(game, { rounds: Math.min(6, Math.max(1, Number(fd.rounds) || 1)), killPts: numOr(fd.killPts, 1), placePts: placePts.length ? placePts : DEFAULT_BR_POINTS });
+    }
+    if (mode === 'duel' || mode === 'team') {
+      Object.assign(game, { winPts: numOr(fd.winPts, 3), drawPts: numOr(fd.drawPts, 1), lossPts: numOr(fd.lossPts, 0) });
+    }
+    if (mode === 'team') {
+      const n = Math.min(MAX_TEAMS, Math.max(2, Number(fd.nTeams) || 2));
+      const teams = {};
+      for (let i = 0; i < n; i++) {
+        teams[`t${i + 1}`] = {
+          name: (fd[`team${i}`] || '').trim().slice(0, 30) || `Équipe ${i + 1}`,
+          members: playerList().filter(pl => fd[`pt_${pl.id}`] === String(i)).map(pl => pl.id),
+        };
+      }
+      Object.assign(game, { teamSize: Number(fd.teamSize) || 2, teams });
+    }
+    await state.backend.saveGame(game);
     closeModal();
     toast('Jeu enregistré');
   },
@@ -933,7 +1321,7 @@ const clickHandlers = {
     const ta = el.closest('form')?.querySelector('textarea[name=rules]');
     if (!ta) return;
     if (ta.value.trim() && !confirm('Remplacer les règles actuelles par le modèle ?')) return;
-    ta.value = RULES_TEMPLATE;
+    ta.value = RULES_TEMPLATES[el.closest('form').mode?.value] || RULES_TEMPLATES.solo;
     ta.focus();
   },
   'edit-game': el => gameModal(state.data.games.find(g => g.id === el.dataset.id)),
@@ -989,6 +1377,12 @@ function wireEvents() {
 
   document.addEventListener('input', e => {
     if (e.target.closest('#view') && e.target.id) e.target.dataset.dirty = '1';
+    const gf = e.target.closest('form[data-form=game]');
+    if (gf) syncGameForm(gf);
+  });
+  document.addEventListener('change', e => {
+    const gf = e.target.closest('form[data-form=game]');
+    if (gf) syncGameForm(gf);
   });
 
   const modal = $('#modal');
