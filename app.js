@@ -25,6 +25,15 @@ const ordinal = n => (n === 1 ? '1er' : `${n}e`);
 const medal = r => ({ 1: '🥇', 2: '🥈', 3: '🥉' }[r] || r);
 const rankCls = r => (r >= 1 && r <= 3 ? `r${r}` : '');
 const initials = name => String(name || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+// Photo de profil : petite image stockée dans le profil (data URL), vérifiée avant affichage
+const safePhoto = url => (typeof url === 'string' && /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/.test(url) ? url : '');
+function avatarHtml(uid, name, cls = '') {
+  const photo = safePhoto(state.data.players[uid]?.photo);
+  return `<span class="avatar ${cls}${photo ? ' has-photo' : ''}">${photo ? `<img src="${photo}" alt="" loading="lazy">` : esc(initials(name))}</span>`;
+}
+// Bouton « appareil photo » qui ouvre le sélecteur d'image pour un joueur
+const photoPicker = (uid, label, cls = 'btn btn-ghost btn-sm') =>
+  `<label class="${cls}" role="button" tabindex="0">${label}<input type="file" accept="image/*" data-photo-input data-uid="${esc(uid)}" hidden></label>`;
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const config = () => ({ ...DEFAULT_CONFIG, ...(state.data.config || {}) });
 const sortedGames = () => [...state.data.games].sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name));
@@ -508,10 +517,10 @@ function podium(list, sub) {
   if (!top.length) return '';
   const slots = [[top[1], 2], [top[0], 1], [top[2], 3]];
   return `<div class="podium">${slots.map(([r, slot]) => (r ? `
-    <div class="step ${rankCls(r.rank)} slot-${slot} ${r.uid === state.user?.uid ? 'is-me' : ''}">
+    <div class="step ${rankCls(r.rank)} slot-${slot} ${(r.isMe ?? r.uid === state.user?.uid) ? 'is-me' : ''}">
       <div class="who">
         ${r.rank === 1 ? '<span class="crown">👑</span>' : ''}
-        <span class="avatar">${esc(initials(r.name))}</span>
+        ${avatarHtml(r.uid, r.name)}
         <b>${esc(r.name)}</b>
         <small>${sub(r)}</small>
       </div>
@@ -597,7 +606,7 @@ function viewPlayers() {
     const medals = [1, 2, 3].map(k => (r.places[k] ? `<span class="medal-count">${medal(k)}<b>${r.places[k]}</b></span>` : '')).join('');
     return `<article class="card player-card ${rankCls(r.rank)} ${isMe ? 'is-me' : ''}">
       <header>
-        <span class="avatar big">${esc(initials(r.name))}</span>
+        ${avatarHtml(r.uid, r.name, 'big')}
         <div class="grow">
           <h3>${esc(r.name)}${isMe ? ' <em class="you">toi</em>' : ''}</h3>
           <p class="muted small">${p?.guest ? 'Invité · ' : ''}${r.rank ? `${ordinal(r.rank)} au classement général` : 'Pas encore classé'}</p>
@@ -792,7 +801,7 @@ function viewGame(id) {
 
   <div class="game-layout">
     <div class="stack">
-      ${entries.length ? `<section class="card podium-card">${podium(entries.map(e => ({ ...e, uid: isMine(e) ? state.user?.uid : e.uid })), e => esc(scoreText(g, e)))}</section>` : ''}
+      ${entries.length ? `<section class="card podium-card">${podium(entries.map(e => ({ ...e, isMe: isMine(e) })), e => esc(scoreText(g, e)))}</section>` : ''}
       <section class="card">
         <h3 class="section-title">Classement du jeu</h3>
         ${entries.length ? `<div class="table-wrap"><table class="rank-table">
@@ -839,12 +848,20 @@ function viewMe() {
   const general = rankGeneral().find(r => r.uid === p.id);
   return `
   <section class="card me-head">
-    <span class="avatar big">${esc(initials(p.name))}</span>
+    <label class="avatar-edit" title="Changer ma photo">
+      ${avatarHtml(p.id, p.name, 'big')}
+      <span class="avatar-cam" aria-hidden="true">📷</span>
+      <input type="file" accept="image/*" data-photo-input data-uid="${esc(p.id)}" hidden>
+    </label>
     <div class="grow">
       <h2>${esc(p.name)}</h2>
       <p class="muted">${general && general.played ? `<b class="pos ${rankCls(general.rank)}">${ordinal(general.rank)}</b> au général · ${fmt(general.points)} pts · ` : ''}${general?.played || 0}/${games.length} jeux joués</p>
     </div>
-    <button class="btn btn-ghost" data-action="rename-player" data-uid="${esc(p.id)}">Modifier mon nom</button>
+    <div class="row">
+      ${photoPicker(p.id, '📷 Changer ma photo', 'btn btn-ghost')}
+      ${safePhoto(p.photo) ? `<button class="btn btn-ghost" data-action="remove-photo" data-uid="${esc(p.id)}">Retirer la photo</button>` : ''}
+      <button class="btn btn-ghost" data-action="rename-player" data-uid="${esc(p.id)}">Modifier mon nom</button>
+    </div>
   </section>
   ${games.length ? `<section class="my-games">${games.map(g => {
     const e = rankGamePlayers(g).find(x => x.uid === p.id);
@@ -887,8 +904,9 @@ function viewAdmin() {
       <button class="btn btn-primary btn-sm" type="submit">Ajouter</button>
     </form>
     ${players.map(p => `<div class="list-row">
-      <span class="avatar">${esc(initials(p.name))}</span>
+      ${avatarHtml(p.id, p.name)}
       <div class="grow"><b>${esc(p.name)}</b> ${p.guest ? '<span class="tag">invité</span>' : ''}</div>
+      ${photoPicker(p.id, '📷 Photo')}
       <button class="btn btn-ghost btn-sm" data-action="rename-player" data-uid="${esc(p.id)}">Renommer</button>
       <button class="btn btn-danger btn-sm" data-action="delete-player" data-uid="${esc(p.id)}">Supprimer</button>
     </div>`).join('') || '<p class="muted">Aucun joueur.</p>'}
@@ -903,7 +921,7 @@ function renderUser() {
     el.innerHTML = '<button class="btn btn-primary" data-action="login">Se connecter</button>';
   } else {
     const name = me()?.name || state.user.email;
-    el.innerHTML = `<a class="user-chip" href="#/moi" title="${esc(name)}"><span class="avatar sm">${esc(initials(name))}</span><span class="uname">${esc(name)}</span>${isAdmin() ? '<em>admin</em>' : ''}</a>
+    el.innerHTML = `<a class="user-chip" href="#/moi" title="${esc(name)}">${avatarHtml(state.user.uid, name, 'sm')}<span class="uname">${esc(name)}</span>${isAdmin() ? '<em>admin</em>' : ''}</a>
       <button class="btn btn-ghost btn-sm" data-action="logout" title="Déconnexion" aria-label="Déconnexion"><span class="logout-icon" aria-hidden="true">⏻</span><span class="lbl">Déconnexion</span></button>`;
   }
 }
@@ -1337,6 +1355,12 @@ const clickHandlers = {
     toast('Score effacé');
   },
   'rename-player': el => renameModal(el.dataset.uid),
+  async 'remove-photo'(el) {
+    const uid = el.dataset.uid;
+    if (uid !== state.user?.uid && !isAdmin()) throw new Error('Action non autorisée.');
+    await state.backend.savePlayer(uid, { photo: '' });
+    toast('Photo retirée');
+  },
   async 'delete-player'(el) {
     const p = state.data.players[el.dataset.uid];
     if (!p || !confirm(`Retirer ${p.name} du tournoi (et tous ses scores) ?`)) return;
@@ -1404,6 +1428,42 @@ function setupSmoothScroll() {
   }, { passive: true }));
 }
 
+// Recadre au centre, réduit à 192 px et compresse : ~10-20 Ko, stocké dans le profil
+async function photoFromFile(file) {
+  if (!file || !file.type.startsWith('image/')) throw new Error('Choisis un fichier image.');
+  if (file.size > 20e6) throw new Error('Image trop lourde (20 Mo maximum).');
+  let img;
+  try {
+    img = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch {
+    img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Impossible de lire cette image.'));
+      el.src = URL.createObjectURL(file);
+    });
+  }
+  const w = img.width, h = img.height, side = Math.min(w, h);
+  const size = 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, size, size);
+  let url = canvas.toDataURL('image/webp', 0.82);
+  if (!url.startsWith('data:image/webp')) url = canvas.toDataURL('image/jpeg', 0.85);
+  if (url.length > 190000) throw new Error('Image trop complexe, essaie une autre photo.');
+  return url;
+}
+
+async function savePhoto(uid, file) {
+  if (!state.user) throw new Error('Connecte-toi d’abord.');
+  if (uid !== state.user.uid && !isAdmin()) throw new Error('Tu ne peux changer que ta propre photo.');
+  const photo = await photoFromFile(file);
+  await state.backend.savePlayer(uid, { photo });
+  toast(uid === state.user.uid ? 'Photo mise à jour 📷' : `Photo de ${state.data.players[uid]?.name || 'joueur'} mise à jour`);
+}
+
 function wireEvents() {
   setupSmoothScroll();
 
@@ -1436,9 +1496,23 @@ function wireEvents() {
     const gf = e.target.closest('form[data-form=game]');
     if (gf) syncGameForm(gf);
   });
-  document.addEventListener('change', e => {
+  document.addEventListener('change', async e => {
+    if (e.target.matches?.('[data-photo-input]')) {
+      const input = e.target;
+      const file = input.files?.[0];
+      input.value = '';
+      if (file) { try { await savePhoto(input.dataset.uid, file); } catch (err) { toast(errMsg(err), 'error'); } }
+      return;
+    }
     const gf = e.target.closest('form[data-form=game]');
     if (gf) syncGameForm(gf);
+  });
+
+  document.addEventListener('keydown', e => {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('label[role=button]')) {
+      e.preventDefault();
+      e.target.querySelector('input[type=file]')?.click();
+    }
   });
 
   const modal = $('#modal');
