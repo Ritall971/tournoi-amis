@@ -2,7 +2,9 @@ import { FIREBASE_CONFIG, ADMIN_EMAILS } from './firebase-config.js';
 
 const DEFAULT_CONFIG = { name: 'Tournoi entre amis', points: [10, 8, 6, 5, 4, 3, 2, 1] };
 const FIREBASE_VERSION = '10.12.2';
-const isConfigured = !!FIREBASE_CONFIG?.apiKey && !FIREBASE_CONFIG.apiKey.startsWith('REMPLACE');
+// ?demo dans l'adresse force le mode démo (données fictives locales), pratique pour tester sans toucher à la vraie base
+const forceDemo = new URLSearchParams(location.search).has('demo');
+const isConfigured = !forceDemo && !!FIREBASE_CONFIG?.apiKey && !FIREBASE_CONFIG.apiKey.startsWith('REMPLACE');
 
 const state = {
   backend: null,
@@ -21,7 +23,7 @@ const lc = s => String(s || '').trim().toLowerCase();
 const fmt = n => Number(n).toLocaleString('fr-FR', { maximumFractionDigits: 3 });
 const ordinal = n => (n === 1 ? '1er' : `${n}e`);
 const medal = r => ({ 1: '🥇', 2: '🥈', 3: '🥉' }[r] || r);
-const rankCls = r => (r <= 3 ? `r${r}` : '');
+const rankCls = r => (r >= 1 && r <= 3 ? `r${r}` : '');
 const initials = name => String(name || '?').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const config = () => ({ ...DEFAULT_CONFIG, ...(state.data.config || {}) });
@@ -77,10 +79,13 @@ function rankGeneral() {
     return 0;
   };
   const list = Object.values(rows);
-  list.sort((a, b) => b.points - a.points || tiebreak(a, b) || a.name.localeCompare(b.name));
+  // Les joueurs sans aucun score ne sont pas classés (rank = null) et passent en bas
+  list.sort((a, b) => (b.played > 0) - (a.played > 0) || b.points - a.points || tiebreak(a, b) || a.name.localeCompare(b.name));
+  let prev = null;
   list.forEach((r, i) => {
-    const prev = list[i - 1];
+    if (!r.played) { r.rank = null; return; }
     r.rank = prev && prev.points === r.points && tiebreak(prev, r) === 0 ? prev.rank : i + 1;
+    prev = r;
   });
   return list;
 }
@@ -281,27 +286,31 @@ function viewGeneral() {
       state.user ? '' : '<button class="btn btn-primary" data-action="login" data-mode="signup">Créer un compte</button>');
   }
   const rows = rankGeneral();
-  const counts = games.map(g => rankGame(g).length);
-  const total = games.length * players.length;
-  const filled = counts.reduce((a, b) => a + b, 0);
-  const pct = total ? Math.round((filled / total) * 100) : 0;
-  const done = counts.filter(c => c >= players.length).length;
+  const done = games.filter(g => rankGame(g).length >= players.length).length;
   const pts = config().points;
-  const ranked = rows.filter(r => r.played > 0);
+  const ranked = rows.filter(r => r.rank);
 
-  return `
+  const stats = `
   <section class="stats">
     <div class="stat"><span>${players.length}</span>joueurs</div>
     <div class="stat"><span>${games.length}</span>jeux</div>
     <div class="stat"><span>${done}<em>/${games.length}</em></span>jeux terminés</div>
-    <div class="stat progress-stat">
-      <div class="progress-label"><b>Avancement du tournoi</b><span>${pct}%</span></div>
-      <div class="progress"><i style="width:${pct}%"></i></div>
-      <small>${filled} / ${total} scores saisis</small>
-    </div>
-  </section>
+  </section>`;
 
-  ${ranked.length ? `<section class="card podium-card"><h2 class="section-title">Le podium</h2>${podium(ranked, r => `${fmt(r.points)} pts`)}</section>` : ''}
+  // Tant qu'aucun score n'est saisi, il n'y a pas de classement à afficher
+  if (!ranked.length) {
+    return `${stats}
+    <section class="card empty">
+      <div class="empty-icon">⏳</div>
+      <h2>Le classement n’a pas encore commencé</h2>
+      <p class="muted">Il apparaîtra dès que le premier score sera saisi.</p>
+      ${games.length ? '<a class="btn btn-primary" href="#/jeux">Voir les jeux</a>' : ''}
+    </section>`;
+  }
+
+  return `${stats}
+
+  <section class="card podium-card"><h2 class="section-title">Le podium</h2>${podium(ranked, r => `${fmt(r.points)} pts`)}</section>
 
   <section class="card">
     <div class="card-head">
@@ -316,19 +325,56 @@ function viewGeneral() {
           <th class="col-pts">Points</th>
         </tr></thead>
         <tbody>
-          ${rows.map(r => `<tr class="${rankCls(r.rank)} ${r.uid === state.user?.uid ? 'is-me' : ''}">
-            <td class="col-rank"><span class="rank-badge ${rankCls(r.rank)}">${medal(r.rank)}</span></td>
+          ${rows.map(r => `<tr class="${r.rank ? rankCls(r.rank) : 'unranked'} ${r.uid === state.user?.uid ? 'is-me' : ''}">
+            <td class="col-rank"><span class="rank-badge ${rankCls(r.rank)}">${r.rank ? medal(r.rank) : '–'}</span></td>
             <td class="name">${esc(r.name)}${r.uid === state.user?.uid ? ' <em class="you">toi</em>' : ''}</td>
             ${games.map(g => {
               const e = r.perGame[g.id];
               return `<td class="col-game">${e ? `<span class="pos ${rankCls(e.rank)}" title="${fmt(e.score)} ${esc(g.unit || '')} · ${e.points} pts">${ordinal(e.rank)}</span>` : '<span class="pos none">–</span>'}</td>`;
             }).join('')}
-            <td class="col-pts"><b>${fmt(r.points)}</b></td>
+            <td class="col-pts">${r.rank ? `<b>${fmt(r.points)}</b>` : '<span class="muted">–</span>'}</td>
           </tr>`).join('')}
         </tbody>
       </table>
     </div>
   </section>`;
+}
+
+function viewPlayers() {
+  const players = playerList();
+  if (!players.length) {
+    return empty('Aucun joueur pour le moment', 'Crée ton compte pour rejoindre le tournoi !',
+      state.user ? '' : '<button class="btn btn-primary" data-action="login" data-mode="signup">Créer un compte</button>');
+  }
+  const games = sortedGames();
+  const rows = rankGeneral();
+  return `
+  <div class="page-head"><h2>Les joueurs</h2><span class="count-pill">${players.length}</span></div>
+  <section class="players-grid">${rows.map(r => {
+    const p = state.data.players[r.uid];
+    const isMe = r.uid === state.user?.uid;
+    const medals = [1, 2, 3].map(k => (r.places[k] ? `<span class="medal-count">${medal(k)}<b>${r.places[k]}</b></span>` : '')).join('');
+    return `<article class="card player-card ${rankCls(r.rank)} ${isMe ? 'is-me' : ''}">
+      <header>
+        <span class="avatar big">${esc(initials(r.name))}</span>
+        <div class="grow">
+          <h3>${esc(r.name)}${isMe ? ' <em class="you">toi</em>' : ''}</h3>
+          <p class="muted small">${p?.guest ? 'Invité · ' : ''}${r.rank ? `${ordinal(r.rank)} au classement général` : 'Pas encore classé'}</p>
+        </div>
+        ${r.rank && r.rank <= 3 ? `<span class="rank-badge big ${rankCls(r.rank)}">${medal(r.rank)}</span>` : ''}
+      </header>
+      <div class="player-stats">
+        <div><b>${fmt(r.points)}</b><span>points</span></div>
+        <div><b>${r.played}<em>/${games.length}</em></b><span>jeux joués</span></div>
+        <div><b class="medals">${medals || '–'}</b><span>médailles</span></div>
+      </div>
+      ${games.length ? `<div class="player-games">${games.map(g => {
+        const e = r.perGame[g.id];
+        const tip = e ? `${g.name} · ${fmt(e.score)} ${g.unit || ''}` : `${g.name} · pas encore joué`;
+        return `<a href="#/jeux/${encodeURIComponent(g.id)}" class="pg ${e ? rankCls(e.rank) : 'none'}" title="${esc(tip)}"><span>${esc(g.emoji || '🎮')}</span>${e ? ordinal(e.rank) : '–'}</a>`;
+      }).join('')}</div>` : ''}
+    </article>`;
+  }).join('')}</section>`;
 }
 
 function viewGames() {
@@ -523,8 +569,8 @@ function renderUser() {
     el.innerHTML = '<button class="btn btn-primary" data-action="login">Se connecter</button>';
   } else {
     const name = me()?.name || state.user.email;
-    el.innerHTML = `<a class="user-chip" href="#/moi"><span class="avatar sm">${esc(initials(name))}</span>${esc(name)}${isAdmin() ? '<em>admin</em>' : ''}</a>
-      <button class="btn btn-ghost btn-sm" data-action="logout">Déconnexion</button>`;
+    el.innerHTML = `<a class="user-chip" href="#/moi" title="${esc(name)}"><span class="avatar sm">${esc(initials(name))}</span><span class="uname">${esc(name)}</span>${isAdmin() ? '<em>admin</em>' : ''}</a>
+      <button class="btn btn-ghost btn-sm" data-action="logout" title="Déconnexion" aria-label="Déconnexion"><span class="logout-icon" aria-hidden="true">⏻</span><span class="lbl">Déconnexion</span></button>`;
   }
 }
 
@@ -551,6 +597,7 @@ function render() {
   const views = {
     general: viewGeneral,
     games: () => (state.gameId ? viewGame(state.gameId) : viewGames()),
+    players: viewPlayers,
     me: viewMe,
     admin: viewAdmin,
   };
@@ -567,7 +614,7 @@ function render() {
   const key = `${state.view}|${state.gameId || ''}`;
   if (key !== state.lastKey) {
     state.lastKey = key;
-    view.querySelectorAll(':scope > *, .stats > *, .games-grid > *, .my-games > *')
+    view.querySelectorAll(':scope > *, .stats > *, .games-grid > *, .my-games > *, .players-grid > *')
       .forEach((el, i) => el.style.setProperty('--i', Math.min(i, 14)));
     view.classList.remove('enter');
     void view.offsetWidth; // relance l'animation
@@ -589,11 +636,17 @@ function moveTabIndicator(instant = false) {
   ind.style.transform = `translateX(${active.offsetLeft}px)`;
   ind.style.opacity = '1';
   if (instant || first) requestAnimationFrame(() => ind.classList.remove('no-anim'));
+  // Sur petit écran, les onglets défilent : on garde l'onglet actif visible
+  const tabs = $('.tabs');
+  if (tabs.scrollWidth > tabs.clientWidth) {
+    const target = active.offsetLeft - (tabs.clientWidth - active.offsetWidth) / 2;
+    tabs.scrollTo({ left: Math.max(0, target), behavior: first || instant ? 'auto' : 'smooth' });
+  }
 }
 
 /* ───────────────────────── Navigation ───────────────────────── */
 
-const ROUTES = { classement: 'general', jeux: 'games', moi: 'me', admin: 'admin' };
+const ROUTES = { classement: 'general', jeux: 'games', joueurs: 'players', moi: 'me', admin: 'admin' };
 const SEGMENTS = Object.fromEntries(Object.entries(ROUTES).map(([k, v]) => [v, k]));
 
 function parseHash() {
