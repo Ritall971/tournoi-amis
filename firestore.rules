@@ -6,8 +6,10 @@ service cloud.firestore {
   match /databases/{db}/documents {
 
     function signedIn() { return request.auth != null; }
+    // L'email doit être vérifié : sinon n'importe qui pourrait s'inscrire avec l'adresse de l'admin
     function isAdmin() {
-      return signedIn() && request.auth.token.email in ['kevinfava94.kf@gmail.com'];
+      return signedIn() && request.auth.token.email_verified == true
+        && request.auth.token.email in ['kevinfava94.kf@gmail.com'];
     }
     function validName(n) { return n is string && n.size() > 0 && n.size() <= 30; }
     // Photo de profil : petite image (data URL) de 200 000 caractères maximum, ou vide pour la retirer

@@ -371,7 +371,29 @@ async function createFirebaseBackend() {
       F.onSnapshot(F.collection(db, 'scores'), q => { data.scores = q.docs.map(d => ({ id: d.id, ...d.data() })); emit(); }, onErr);
     },
     onAuth(cb) {
-      A.onAuthStateChanged(auth, u => cb(u ? { uid: u.uid, email: u.email, isAdmin: admins.includes(lc(u.email)) } : null));
+      // Admin = email listé ET vérifié, comme dans firestore.rules (qui lit l'état « vérifié » dans le jeton)
+      let last = 0;
+      A.onIdTokenChanged(auth, async u => {
+        const n = ++last;
+        if (!u) { cb(null); return; }
+        const adminEmail = admins.includes(lc(u.email));
+        let verified = false;
+        if (adminEmail && u.emailVerified) {
+          try {
+            let token = await u.getIdTokenResult();
+            if (!token.claims.email_verified) token = await u.getIdTokenResult(true);
+            verified = !!token.claims.email_verified;
+          } catch (err) { console.error(err); }
+        }
+        // Ignore une réponse dépassée (déconnexion ou jeton renouvelé entre-temps)
+        if (n === last) cb({ uid: u.uid, email: u.email, isAdmin: adminEmail && verified, needsVerify: adminEmail && !verified });
+      });
+    },
+    sendVerification: () => A.sendEmailVerification(auth.currentUser),
+    async checkVerification() {
+      await auth.currentUser.reload();
+      if (!auth.currentUser.emailVerified) throw new Error('Email pas encore vérifié : clique d’abord sur le lien reçu.');
+      await auth.currentUser.getIdToken(true); // relance onIdTokenChanged avec le nouveau statut
     },
     signIn: (email, password) => A.signInWithEmailAndPassword(auth, email, password),
     async signUp(name, email, password) {
@@ -916,6 +938,7 @@ function viewAdmin() {
 /* ───────────────────────── Rendu ───────────────────────── */
 
 function renderUser() {
+  $('#verify-banner').hidden = !state.user?.needsVerify;
   const el = $('#user-area');
   if (!state.user) {
     el.innerHTML = '<button class="btn btn-primary" data-action="login">Se connecter</button>';
@@ -1370,6 +1393,14 @@ const clickHandlers = {
     if (!p || !confirm(`Retirer ${p.name} du tournoi (et tous ses scores) ?`)) return;
     await state.backend.deletePlayer(p.id);
     toast('Joueur retiré');
+  },
+  async 'send-verify'() {
+    await state.backend.sendVerification();
+    toast('Email de vérification envoyé (regarde aussi les spams).');
+  },
+  async 'check-verify'() {
+    await state.backend.checkVerification();
+    toast('Email vérifié : accès admin activé');
   },
   async 'reset-demo'() {
     if (!confirm('Remettre les données de démonstration ?')) return;
