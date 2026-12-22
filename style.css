@@ -594,6 +594,8 @@ input:focus, select:focus, textarea:focus {
 .modal-close:hover { color: var(--text); background: rgba(255, 255, 255, .12); transform: rotate(90deg); }
 .hint { margin: 0; padding: 12px 14px; border-radius: 14px; background: rgba(255, 210, 90, .1); border: 1px solid rgba(255, 210, 90, .2); color: #ffe7a6; font-size: 14px; }
 
+.form-error { margin: 0; padding: 11px 14px; border-radius: 14px; background: rgba(255, 111, 134, .12); border: 1px solid rgba(255, 111, 134, .35); color: #ffb3c0; font-size: 14px; font-weight: 700; }
+
 /* ── Toast ───────────────────────────────────────────────── */
 #toast {
   position: fixed; left: 50%; bottom: 28px; z-index: 50; max-width: calc(100vw - 32px);

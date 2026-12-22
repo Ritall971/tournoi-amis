@@ -95,6 +95,26 @@ function parseTime(raw) {
   return parts.reduce((acc, x) => acc * 60 + Number(x), 0);
 }
 
+// Détail d'un résultat, nettoyé : une donnée mal formée est ignorée au lieu de bloquer la page
+const count = v => (Number.isInteger(v) && v >= 0 ? v : 0);
+function cleanDetail(g, s) {
+  const d = s?.detail;
+  const m = gameMode(g);
+  if (!d || typeof d !== 'object') return {};
+  if (m === 'br' && Array.isArray(d.games)) {
+    const games = d.games.filter(x => Number.isInteger(x?.place) && x.place >= 1).slice(0, brRounds(g))
+      .map(x => ({ place: x.place, kills: count(x.kills) }));
+    return games.length ? { games } : {};
+  }
+  if ((m === 'duel' || m === 'team') && ('w' in d || 'd' in d || 'l' in d)) return { w: count(d.w), d: count(d.d), l: count(d.l) };
+  return {};
+}
+// Résultat prêt à classer : le score est recalculé depuis le détail, pour suivre le barème actuel du jeu
+function resolveScore(g, s) {
+  const detail = cleanDetail(g, s);
+  return { ...s, detail, score: Object.keys(detail).length ? scoreFromDetail(g, detail) : s.score };
+}
+
 // Score (en texte) et détail d'un résultat, selon le format
 function scoreText(g, s) {
   const m = gameMode(g);
@@ -249,7 +269,11 @@ function renderRules(text) {
   closeList();
   return out.join('');
 }
-const scoreOf = (gameId, uid) => state.data.scores.find(s => s.gameId === gameId && s.uid === uid);
+function scoreOf(gameId, uid) {
+  const s = state.data.scores.find(x => x.gameId === gameId && x.uid === uid);
+  const g = state.data.games.find(x => x.id === gameId);
+  return s && g ? resolveScore(g, s) : s;
+}
 
 /* ───────────────────────── Classements ───────────────────────── */
 
@@ -258,24 +282,35 @@ function pointsFor(rank) {
   return rank >= 1 && rank <= table.length ? Number(table[rank - 1]) || 0 : 0;
 }
 
+// Battle royale : à égalité de points, le plus d'éliminations puis la meilleure place
+function brTiebreak(a, b) {
+  const ga = a.detail.games, gb = b.detail.games;
+  if (!ga || !gb) return 0;
+  const kills = list => list.reduce((n, x) => n + x.kills, 0);
+  const best = list => Math.min(...list.map(x => x.place));
+  return kills(gb) - kills(ga) || best(ga) - best(gb);
+}
+
 // Classement d'un jeu : tri selon le sens du score, ex æquo = même place.
 // En équipes, une ligne par équipe (uid = « team-<id> »).
 function rankGame(game) {
   const players = state.data.players;
-  const valid = s => s.gameId === game.id && s.score !== null && s.score !== '' && Number.isFinite(Number(s.score));
+  const scores = state.data.scores.filter(s => s.gameId === game.id).map(s => resolveScore(game, s));
+  const valid = s => s.score !== null && s.score !== '' && Number.isFinite(Number(s.score));
   let entries;
   if (gameMode(game) === 'team') {
     const teams = Object.fromEntries(teamsOf(game).filter(t => t.members.length).map(t => [t.key, t]));
-    entries = state.data.scores.filter(s => valid(s) && teams[s.uid])
-      .map(s => ({ uid: s.uid, team: teams[s.uid], name: teams[s.uid].name, score: Number(s.score), detail: s.detail || {} }));
+    entries = scores.filter(s => valid(s) && teams[s.uid])
+      .map(s => ({ uid: s.uid, team: teams[s.uid], name: teams[s.uid].name, score: Number(s.score), detail: s.detail }));
   } else {
-    entries = state.data.scores.filter(s => valid(s) && players[s.uid])
-      .map(s => ({ uid: s.uid, name: players[s.uid].name, score: Number(s.score), detail: s.detail || {} }));
+    entries = scores.filter(s => valid(s) && players[s.uid])
+      .map(s => ({ uid: s.uid, name: players[s.uid].name, score: Number(s.score), detail: s.detail }));
   }
   const dir = isLow(game) ? 1 : -1;
-  entries.sort((a, b) => dir * (a.score - b.score) || a.name.localeCompare(b.name));
+  const tiebreak = gameMode(game) === 'br' ? brTiebreak : () => 0;
+  entries.sort((a, b) => dir * (a.score - b.score) || tiebreak(a, b) || a.name.localeCompare(b.name));
   entries.forEach((e, i) => {
-    e.rank = i > 0 && entries[i - 1].score === e.score ? entries[i - 1].rank : i + 1;
+    e.rank = i > 0 && entries[i - 1].score === e.score && tiebreak(entries[i - 1], e) === 0 ? entries[i - 1].rank : i + 1;
     e.points = pointsFor(e.rank);
   });
   return entries;
@@ -288,13 +323,21 @@ function rankGamePlayers(game) {
   return entries.flatMap(e => e.team.members.map(u => ({ ...e, uid: u, name: state.data.players[u].name, teamName: e.name })));
 }
 
-// Avancement d'un jeu : joueurs (ou équipes) ayant un résultat
+// Battle royale : un résultat n'est complet que si toutes les parties sont saisies
+const isComplete = (game, e) => gameMode(game) !== 'br' || !e.detail.games || e.detail.games.length >= brRounds(game);
+
+// Avancement d'un jeu : joueurs (ou équipes) ayant un résultat complet (`started` = au moins un résultat)
 function progressOf(game) {
   if (gameMode(game) === 'team') {
     const teams = teamsOf(game).filter(t => t.members.length);
-    return { done: rankGame(game).length, total: teams.length, unit: 'équipes' };
+    const done = rankGame(game).length;
+    return { done, started: done > 0, total: teams.length, unit: 'équipes' };
   }
-  return { done: rankGame(game).length, total: playerList().length, unit: 'scores' };
+  const entries = rankGame(game);
+  return {
+    done: entries.filter(e => isComplete(game, e)).length, started: entries.length > 0, total: playerList().length,
+    unit: gameMode(game) === 'br' && brRounds(game) > 1 ? 'scores complets' : 'scores',
+  };
 }
 
 // Classement général : somme des points ; départage au nombre de 1res places, puis 2es, etc.
@@ -332,8 +375,8 @@ function rankGeneral() {
 }
 
 function gameStatus(game) {
-  const { done, total } = progressOf(game);
-  if (!done) return { label: 'À venir', cls: 'todo' };
+  const { done, started, total } = progressOf(game);
+  if (!started) return { label: 'À venir', cls: 'todo' };
   if (total && done >= total) return { label: 'Terminé', cls: 'done' };
   return { label: 'En cours', cls: 'live' };
 }
@@ -363,12 +406,18 @@ async function createFirebaseBackend() {
   return {
     mode: 'firebase',
     subscribe(cb) {
-      const emit = () => cb({ ...data });
-      const onErr = err => toast(errMsg(err), 'error');
-      F.onSnapshot(F.doc(db, 'config', 'tournament'), s => { data.config = s.exists() ? s.data() : null; emit(); }, onErr);
-      F.onSnapshot(F.collection(db, 'games'), q => { data.games = q.docs.map(d => ({ id: d.id, ...d.data() })); emit(); }, onErr);
-      F.onSnapshot(F.collection(db, 'players'), q => { data.players = Object.fromEntries(q.docs.map(d => [d.id, { id: d.id, ...d.data() }])); emit(); }, onErr);
-      F.onSnapshot(F.collection(db, 'scores'), q => { data.scores = q.docs.map(d => ({ id: d.id, ...d.data() })); emit(); }, onErr);
+      // On n'affiche rien tant que les 4 sources n'ont pas répondu (sinon « Aucun joueur » apparaît à tort)
+      const pending = new Set(['config', 'games', 'players', 'scores']);
+      const emit = source => { pending.delete(source); if (!pending.size) cb({ ...data }); };
+      const onErr = err => {
+        console.error(err);
+        toast(errMsg(err), 'error');
+        if (pending.size) $('#view').innerHTML = empty('Impossible de charger le tournoi', 'Vérifie ta connexion puis recharge la page.');
+      };
+      F.onSnapshot(F.doc(db, 'config', 'tournament'), s => { data.config = s.exists() ? s.data() : null; emit('config'); }, onErr);
+      F.onSnapshot(F.collection(db, 'games'), q => { data.games = q.docs.map(d => ({ id: d.id, ...d.data() })); emit('games'); }, onErr);
+      F.onSnapshot(F.collection(db, 'players'), q => { data.players = Object.fromEntries(q.docs.map(d => [d.id, { id: d.id, ...d.data() }])); emit('players'); }, onErr);
+      F.onSnapshot(F.collection(db, 'scores'), q => { data.scores = q.docs.map(d => ({ id: d.id, ...d.data() })); emit('scores'); }, onErr);
     },
     onAuth(cb) {
       // Admin = email listé ET vérifié, comme dans firestore.rules (qui lit l'état « vérifié » dans le jeton)
@@ -746,7 +795,8 @@ function scoringExplain(g) {
       `<li><b>${brRounds(g)} partie${brRounds(g) > 1 ? 's' : ''}</b> : pour chacune, ta place et tes éliminations.</li>`,
       `<li><b>Placement</b> : ${brPoints(g).map((v, i) => `${ordinal(i + 1)} ${fmt(v)}`).join(' · ')} · au-delà 0</li>`,
       `<li><b>Élimination</b> : +${fmt(num(g.killPts, 1))} pt${plural(num(g.killPts, 1))} chacune.</li>`,
-      '<li>Les points de toutes les parties s’additionnent, le plus gros total gagne.</li>'],
+      '<li>Les points de toutes les parties s’additionnent, le plus gros total gagne.</li>',
+      '<li><b>Égalité</b> : le plus d’éliminations, puis la meilleure place.</li>'],
     duel: ['<li>Chacun entre son bilan de matchs.</li>', wdl, '<li>Le plus de points gagne.</li>'],
     team: ['<li>Un membre entre le bilan de l’équipe.</li>', wdl, '<li>Tous les membres reçoivent la <b>place et les points</b> de leur équipe au classement général.</li>'],
   }[m];
@@ -767,7 +817,7 @@ function viewGame(id) {
   const isMine = e => (isTeam ? e.uid === myTeam?.key : e.uid === state.user?.uid);
   const waiting = isTeam
     ? teams.filter(t => t.members.length && !entries.some(e => e.uid === t.key)).map(t => t.name)
-    : playerList().filter(p => !entries.some(e => e.uid === p.id)).map(p => p.name);
+    : playerList().filter(p => !entries.some(e => e.uid === p.id && isComplete(g, e))).map(p => p.name);
   const noTeam = isTeam ? playerList().filter(p => !teamOfPlayer(g, p.id)).map(p => p.name) : [];
 
   let scoreCard;
@@ -966,7 +1016,7 @@ function render() {
     b.classList.toggle('active', b.dataset.view === state.view);
   });
   moveTabIndicator();
-  if (!state.loaded) return;
+  if (!state.loaded || (!state.authKnown && ['me', 'admin'].includes(state.view))) return;
 
   const view = $('#view');
   const kept = {};
@@ -1053,6 +1103,18 @@ function openModal(html) {
   d.innerHTML = `<div class="modal-body"><button class="modal-close" data-action="close-modal" aria-label="Fermer">×</button>${html}</div>`;
   if (!d.open) d.showModal();
   d.querySelector('input:not([type=hidden]), textarea')?.focus();
+}
+// Le toast passe derrière une fenêtre ouverte : l'erreur s'affiche donc dans le formulaire lui-même
+function formError(form, msg = '') {
+  let el = form.querySelector('.form-error');
+  if (!msg) { el?.remove(); return; }
+  if (!el) {
+    el = document.createElement('p');
+    el.className = 'form-error';
+    el.setAttribute('role', 'alert');
+    form.querySelector('[type=submit]').before(el);
+  }
+  el.textContent = msg;
 }
 function closeModal() {
   const d = $('#modal');
@@ -1221,6 +1283,18 @@ function parseScore(raw) {
   return n;
 }
 
+// Liste de points : « 10, 8, 6 », « 10,8,6 » ou « 10 ; 7,5 ; 5 ». Refuse les cas ambigus comme « 10, 2,5 ».
+function parsePoints(raw, label) {
+  const txt = String(raw ?? '').trim();
+  const semi = txt.includes(';');
+  if (!semi && /\d,\d/.test(txt) && /\s/.test(txt)) {
+    throw new Error(`${label} : pour un nombre à virgule, écris 2.5 ou sépare par des points-virgules (10 ; 2,5).`);
+  }
+  const list = (semi ? txt.split(';').map(x => x.trim().replace(',', '.')) : txt.split(/[,\s]+/)).filter(Boolean).map(Number);
+  if (list.some(n => !Number.isFinite(n))) throw new Error(`${label} : une liste de nombres, ex. 10, 8, 6, 5`);
+  return list;
+}
+
 const formHandlers = {
   async login(fd) {
     await state.backend.signIn(fd.email.trim(), fd.password);
@@ -1303,8 +1377,8 @@ const formHandlers = {
     toast(mineKey ? `Score enregistré ✔ (${scoreText(g, { score })})` : `Score de ${who} enregistré ✔`);
   },
   async config(fd) {
-    const points = fd.points.split(/[,;\s]+/).filter(Boolean).map(Number);
-    if (!points.length || points.some(p => !Number.isFinite(p))) throw new Error('Points : une liste de nombres, ex. 10, 8, 6, 5');
+    const points = parsePoints(fd.points, 'Points');
+    if (!points.length) throw new Error('Points : une liste de nombres, ex. 10, 8, 6, 5');
     await state.backend.saveConfig({ name: fd.name.trim() || DEFAULT_CONFIG.name, points });
     toast('Tournoi mis à jour');
   },
@@ -1326,8 +1400,7 @@ const formHandlers = {
       rules: fd.rules.trim(),
     };
     if (mode === 'br') {
-      const placePts = String(fd.placePts || '').split(/[;\s,]+/).filter(Boolean).map(x => Number(x.replace(',', '.')));
-      if (placePts.some(x => !Number.isFinite(x))) throw new Error('Points de placement : une liste de nombres, ex. 12, 9, 7, 5');
+      const placePts = parsePoints(fd.placePts, 'Points de placement');
       Object.assign(game, { rounds: Math.min(6, Math.max(1, Number(fd.rounds) || 1)), killPts: numOr(fd.killPts, 1), placePts: placePts.length ? placePts : DEFAULT_BR_POINTS });
     }
     if (mode === 'duel' || mode === 'team') {
@@ -1516,11 +1589,13 @@ function wireEvents() {
     const fd = Object.fromEntries(new FormData(form));
     const btn = form.querySelector('[type=submit]');
     if (btn) btn.disabled = true;
+    formError(form);
     try {
       form.querySelectorAll('[data-dirty]').forEach(el => delete el.dataset.dirty);
       await formHandlers[form.dataset.form](fd, form);
     } catch (err) {
-      toast(errMsg(err), 'error');
+      if (form.closest('#modal')) formError(form, errMsg(err));
+      else toast(errMsg(err), 'error');
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -1551,7 +1626,10 @@ function wireEvents() {
   });
 
   const modal = $('#modal');
-  modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
+  // Ferme seulement si le clic a aussi commencé hors de la fenêtre (pas en sélectionnant du texte)
+  let pressedOutside = false;
+  modal.addEventListener('pointerdown', e => { pressedOutside = e.target === modal; });
+  modal.addEventListener('click', e => { if (e.target === modal && pressedOutside) closeModal(); });
 
   window.addEventListener('hashchange', () => { parseHash(); render(); scrollToY(0); });
 

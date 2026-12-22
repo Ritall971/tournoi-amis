@@ -56,9 +56,30 @@ service cloud.firestore {
         || ('teamId' in d && d.uid == 'team-' + d.teamId && isTeamMember(d.gameId, d.teamId));
     }
 
+    // Détail du score : soit des parties de battle royale (6 max), soit un bilan victoires/nuls/défaites
+    function validCount(n) { return n is int && n >= 0; }
+    function validRound(r) {
+      return r is map && r.keys().hasOnly(['place', 'kills']) && r.place is int && r.place >= 1 && validCount(r.kills);
+    }
+    function validRounds(l) {
+      return l is list && l.size() >= 1 && l.size() <= 6 && validRound(l[0])
+        && (l.size() < 2 || validRound(l[1])) && (l.size() < 3 || validRound(l[2]))
+        && (l.size() < 4 || validRound(l[3])) && (l.size() < 5 || validRound(l[4]))
+        && (l.size() < 6 || validRound(l[5]));
+    }
+    function validDetail(d) {
+      return !('detail' in d) || (d.detail is map && (
+        (d.detail.keys().hasOnly(['games']) && validRounds(d.detail.games))
+        || (d.detail.keys().hasOnly(['w', 'd', 'l']) && validCount(d.detail.w) && validCount(d.detail.d) && validCount(d.detail.l))
+      ));
+    }
+
     match /scores/{scoreId} {
       allow create, update: if
-        request.resource.data.score is number
+        request.resource.data.keys().hasOnly(['gameId', 'uid', 'score', 'detail', 'teamId', 'updatedAt'])
+        && request.resource.data.score is number
+        && request.resource.data.updatedAt is number
+        && validDetail(request.resource.data)
         && exists(/databases/$(db)/documents/games/$(request.resource.data.gameId))
         && scoreId == request.resource.data.gameId + '_' + request.resource.data.uid
         && canWriteScore(request.resource.data);
