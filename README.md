@@ -59,7 +59,7 @@ GitHub Pages héberge seulement des pages fixes. Les comptes et les scores sont 
 4. Dans Firebase, va dans **Authentication > Settings > Domaines autorisés**, puis **Ajouter un domaine** : `TON-PSEUDO.github.io`.
 
 ### 4. Lancer le tournoi
-1. Ouvre le site et **crée ton compte** avec l'email admin. L'onglet **Admin** apparaît.
+1. Ouvre le site et **crée ton compte** avec l'email admin. Clique sur **Recevoir l'email**, ouvre le lien reçu, puis clique sur **J'ai cliqué sur le lien** : l'onglet **Admin** apparaît. Ne valide jamais un email de vérification que tu n'as pas demandé.
 2. Dans Admin, donne un nom au tournoi, ajoute les jeux (emoji, nom, sens du score, unité, règles) et règle le barème de points.
 3. Envoie le lien à tes amis : chacun crée son compte puis entre ses scores dans **Mes scores** ou sur la page du jeu.
 
