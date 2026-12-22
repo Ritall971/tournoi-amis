@@ -13,6 +13,7 @@ const state = {
   user: null,
   view: 'general',
   gameId: null,
+  adminTarget: {}, // par jeu : joueur choisi dans la saisie organisateur
 };
 
 /* ───────────────────────── Utilitaires ───────────────────────── */
@@ -641,19 +642,18 @@ function viewGeneral() {
     <div class="table-wrap">
       <table class="rank-table">
         <thead><tr>
-          <th class="col-rank">#</th><th>Joueur</th>
+          <th class="col-rank">#</th><th>Joueur</th><th class="col-pts">Points</th>
           ${games.map(g => `<th class="col-game"><a href="#/jeux/${encodeURIComponent(g.id)}" title="${esc(g.name)}">${esc(g.emoji || '🎮')}<span>${esc(g.name)}</span></a></th>`).join('')}
-          <th class="col-pts">Points</th>
         </tr></thead>
         <tbody>
           ${rows.map(r => `<tr class="${r.rank ? rankCls(r.rank) : 'unranked'} ${r.uid === state.user?.uid ? 'is-me' : ''}">
             <td class="col-rank"><span class="rank-badge ${rankCls(r.rank)}">${r.rank ? medal(r.rank) : '–'}</span></td>
             <td class="name">${esc(r.name)}${r.uid === state.user?.uid ? ' <em class="you">toi</em>' : ''}</td>
+            <td class="col-pts">${r.rank ? `<b>${fmt(r.points)}</b>` : '<span class="muted">–</span>'}</td>
             ${games.map(g => {
               const e = r.perGame[g.id];
               return `<td class="col-game">${e ? `<span class="pos ${rankCls(e.rank)}" title="${esc(scoreText(g, e))}${e.teamName ? ` · ${esc(e.teamName)}` : ''} · ${e.points} pts">${ordinal(e.rank)}</span>` : '<span class="pos none">–</span>'}</td>`;
             }).join('')}
-            <td class="col-pts">${r.rank ? `<b>${fmt(r.points)}</b>` : '<span class="muted">–</span>'}</td>
           </tr>`).join('')}
         </tbody>
       </table>
@@ -832,18 +832,20 @@ function viewGame(id) {
   const targets = isTeam
     ? teams.filter(t => t.members.length).map(t => ({ key: t.key, name: t.name }))
     : playerList().map(p => ({ key: p.id, name: p.name }));
+  // Joueur (ou équipe) choisi dans la saisie organisateur : ses résultats actuels sont préremplis
+  const target = targets.find(t => t.key === state.adminTarget[g.id]) || targets[0];
   const adminCard = isAdmin() ? `
     <section class="card">
       <h3>Saisie organisateur</h3>
       <p class="muted small">Entrer ou corriger le résultat ${isTeam ? 'de n’importe quelle équipe' : 'de n’importe quel joueur'}.</p>
       ${targets.length ? `<form class="score-form" data-form="score" data-game="${esc(g.id)}">
         <label class="field"><span>${isTeam ? 'Équipe' : 'Joueur'}</span>
-          <select id="admin-player-${esc(g.id)}" name="uid">${targets.map(t => {
+          <select id="admin-player-${esc(g.id)}" name="uid" data-admin-target="${esc(g.id)}">${targets.map(t => {
             const s = scoreOf(g.id, t.key);
-            return `<option value="${esc(t.key)}">${esc(t.name)}${s ? ` (${esc(scoreText(g, s))})` : ''}</option>`;
+            return `<option value="${esc(t.key)}" ${t === target ? 'selected' : ''}>${esc(t.name)}${s ? ` (${esc(scoreText(g, s))})` : ''}</option>`;
           }).join('')}</select>
         </label>
-        ${scoreFields(g, null, `admin-${g.id}`, 'Résultat')}
+        ${scoreFields(g, scoreOf(g.id, target.key), `admin-${g.id}`, 'Résultat')}
         <div class="row"><button class="btn btn-primary" type="submit">Enregistrer</button>
         <button type="button" class="btn btn-ghost" data-action="edit-game" data-id="${esc(g.id)}">Modifier le jeu</button></div>
       </form>` : `<p class="muted">${isTeam ? 'Aucune équipe : compose-les dans « Modifier le jeu ».' : 'Aucun joueur.'}</p>
@@ -1482,60 +1484,6 @@ const clickHandlers = {
   },
 };
 
-/* Défilement fluide : la molette glisse avec une inertie douce au lieu de sauter par crans.
-   Désactivé sur écran tactile (déjà fluide) et si l'utilisateur préfère réduire les animations. */
-const smooth = { target: 0, current: 0, raf: 0, enabled: false };
-
-function smoothStep() {
-  smooth.current += (smooth.target - smooth.current) * 0.11;
-  if (Math.abs(smooth.target - smooth.current) < 0.5) smooth.current = smooth.target;
-  window.scrollTo({ top: smooth.current, behavior: 'instant' });
-  smooth.raf = smooth.current === smooth.target ? 0 : requestAnimationFrame(smoothStep);
-}
-
-// Défile vers une position (fluide si possible)
-function scrollToY(y) {
-  const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-  const top = Math.max(0, Math.min(max, y));
-  if (!smooth.enabled) { window.scrollTo({ top, behavior: 'smooth' }); return; }
-  if (!smooth.raf) smooth.current = window.scrollY;
-  smooth.target = top;
-  if (!smooth.raf) smooth.raf = requestAnimationFrame(smoothStep);
-}
-
-function setupSmoothScroll() {
-  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
-  const coarse = matchMedia('(pointer: coarse)');
-  smooth.enabled = !reduce.matches && !coarse.matches;
-  if (!smooth.enabled) return;
-
-  // Une zone qui défile elle-même (fenêtre, liste, zone de texte) garde son défilement normal
-  const innerScroller = (el, dy) => {
-    for (; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
-      const oy = getComputedStyle(el).overflowY;
-      if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) {
-        const canMove = dy < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1;
-        if (canMove) return el;
-      }
-    }
-    return null;
-  };
-
-  window.addEventListener('wheel', e => {
-    if (e.ctrlKey || e.defaultPrevented || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-    if ($('#modal')?.open || innerScroller(e.target, e.deltaY)) return;
-    e.preventDefault();
-    const dy = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * window.innerHeight : e.deltaY;
-    scrollToY((smooth.raf ? smooth.target : window.scrollY) + dy);
-  }, { passive: false });
-
-  // Barre de défilement, clavier, ancre : on se recale sur la position réelle
-  window.addEventListener('scroll', () => { if (!smooth.raf) smooth.target = smooth.current = window.scrollY; }, { passive: true });
-  ['keydown', 'pointerdown'].forEach(t => window.addEventListener(t, () => {
-    if (smooth.raf) { cancelAnimationFrame(smooth.raf); smooth.raf = 0; }
-  }, { passive: true }));
-}
-
 // Recadre au centre, réduit à 192 px et compresse : ~10-20 Ko, stocké dans le profil
 async function photoFromFile(file) {
   if (!file || !file.type.startsWith('image/')) throw new Error('Choisis un fichier image.');
@@ -1573,8 +1521,6 @@ async function savePhoto(uid, file) {
 }
 
 function wireEvents() {
-  setupSmoothScroll();
-
   document.addEventListener('click', async e => {
     const el = e.target.closest('[data-action]');
     if (!el) return;
@@ -1614,6 +1560,13 @@ function wireEvents() {
       if (file) { try { await savePhoto(input.dataset.uid, file); } catch (err) { toast(errMsg(err), 'error'); } }
       return;
     }
+    if (e.target.matches?.('[data-admin-target]')) {
+      state.adminTarget[e.target.dataset.adminTarget] = e.target.value;
+      // Ce qui était tapé concernait le joueur précédent : on repart des résultats du nouveau
+      e.target.form.querySelectorAll('[data-dirty]').forEach(el => delete el.dataset.dirty);
+      render();
+      return;
+    }
     const gf = e.target.closest('form[data-form=game]');
     if (gf) syncGameForm(gf);
   });
@@ -1631,7 +1584,7 @@ function wireEvents() {
   modal.addEventListener('pointerdown', e => { pressedOutside = e.target === modal; });
   modal.addEventListener('click', e => { if (e.target === modal && pressedOutside) closeModal(); });
 
-  window.addEventListener('hashchange', () => { parseHash(); render(); scrollToY(0); });
+  window.addEventListener('hashchange', () => { parseHash(); render(); window.scrollTo(0, 0); });
 
   // Reflet lumineux qui suit la souris sur les surfaces en verre
   document.addEventListener('pointermove', e => {
